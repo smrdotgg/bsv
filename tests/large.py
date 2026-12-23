@@ -73,6 +73,7 @@ def main():
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--jobs", type=int, default=2)
     opts = p.parse_args()
+    opts.xsv, opts.bsv = os.path.abspath(opts.xsv), os.path.abspath(opts.bsv)
     with tempfile.TemporaryDirectory() as tmp:
         names = {"a": os.path.join(tmp, "a.csv"), "q": os.path.join(tmp, "q.csv")}
         make(names["a"], opts.rows, opts.seed * 2, False)

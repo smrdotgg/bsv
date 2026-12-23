@@ -25,10 +25,13 @@ if [ $# = 1 ]; then
     exit
 fi
 
-cargo test --no-run --locked --manifest-path "$src/Cargo.toml"
-# The tests run the program that is next to them.
-rm -f "$dir/target/debug/xsv"
-cp "$2" "$dir/target/debug/xsv"
-for t in "$dir"/target/debug/deps/tests-*; do
-    if [ -x "$t" ] && [ -f "$t" ]; then "$t"; fi
-done
+bsv=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
+tests=$(cargo test --no-run --locked --message-format=json --manifest-path "$src/Cargo.toml" | sed -n 's/.*"executable":"\([^"]*tests-[^"]*\)".*/\1/p' | tail -1)
+[ -x "$tests" ] || { echo "xsv's tests weren't built" >&2; exit 1; }
+# They run the program that is next to them.
+rm -rf "$dir/suite"
+mkdir "$dir/suite"
+cp "$tests" "$dir/suite/tests"
+cp "$bsv" "$dir/suite/xsv"
+cd "$src"
+"$dir/suite/tests"

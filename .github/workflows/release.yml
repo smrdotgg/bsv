@@ -85,7 +85,7 @@ jobs:
       - shell: bash
         run: |
           seed=$((GITHUB_RUN_ID % 1000000))
-          python3 tests/compare.py --xsv build/xsv/xsv --bsv ./bsv --seconds 60 --jobs 3 --seed "${seed}0000" & jobs+=($!)
+          python3 tests/compare.py --xsv build/xsv/xsv --bsv ./bsv --seconds 60 --jobs 3 --start "${seed}0000" & jobs+=($!)
           python3 tests/large.py --xsv build/xsv/xsv --bsv ./bsv --rows 200000 --seed "$seed" & jobs+=($!)
           code=0; for j in "${jobs[@]}"; do wait "$j" || code=1; done; exit $code
 

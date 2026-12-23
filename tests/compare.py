@@ -397,7 +397,7 @@ def main():
     seeds = iter([opts.seed]) if opts.seed is not None else iter(range(start, start + 10**9))
     until = time.time() + opts.seconds
     lock = threading.Lock()
-    done, skipped, bad = 0, 0, []
+    done, skipped, bad, broken = 0, 0, [], []
 
     def work():
         nonlocal done, skipped
@@ -406,7 +406,11 @@ def main():
                 seed = next(seeds, None)
             if seed is None:
                 return
-            x = one(seed, opts, tmp)
+            try:
+                x = one(seed, opts, tmp)
+            except Exception as e:
+                broken.append("seed %d: %r" % (seed, e))
+                return
             with lock:
                 done += 1
                 if x is None:
@@ -435,7 +439,9 @@ def main():
                 print("file", n, "xsv", clip(x["xsv"][3].get(n, b"<none>")))
                 print("file", n, "bsv", clip(x["bsv"][3].get(n, b"<none>")))
     print("%d cases from seed %d, %d without an answer from xsv, %d different" % (done, start, skipped, len(bad)))
-    sys.exit(1 if bad else 0)
+    for b in broken:
+        print("this script failed:", b)
+    sys.exit(1 if bad or broken else 0)
 
 
 main()

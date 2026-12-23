@@ -1,5 +1,5 @@
 name: Set up Blood
-description: Installs the Blood compiler and a C compiler that can link its programs.
+description: Installs the Blood compiler, a C compiler that can link its programs, and what bsv depends on.
 
 runs:
   using: composite
@@ -46,3 +46,5 @@ runs:
         chmod +x "$RUNNER_TEMP/blood/bin/clang"
         echo "BLOOD_CC=$RUNNER_TEMP/blood/bin/clang" >> "$GITHUB_ENV"
         echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
+    - shell: bash
+      run: blood pkg fetch

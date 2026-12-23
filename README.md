@@ -82,6 +82,7 @@ What differs:
 Needs [Blood](https://blood-lang.org) 0.0.19 and Clang 16 or later.
 
 ```sh
+blood pkg fetch
 blood build --release -o bsv
 ```
 

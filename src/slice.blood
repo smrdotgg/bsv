@@ -1,0 +1,90 @@
+/// `slice`: the records in a range.
+namespace bsv.slice
+
+struct Slice { c: bsv.rows.Recode, fields: u64, start: u64, end: u64 }
+
+struct State { x: bsv.scan.Index, seen: u64 }
+
+impl bsv.flow.Job<State> for Slice {
+    fn state(j: Slice) -> State { State { x: bsv.scan.Index.new(), seen: 0 } }
+    // Only one worker does this, so it can count.
+    fn work(j: Slice, mut s: State, data: [u8], c: bsv.flow.Chunk, mut p: bsv.flow.Part) -> bsv.flow.Done {
+        let at = c.from
+        let rows: u64 = 0
+        while at < c.to {
+            // Nobody minds what records before the start look like.
+            s.x.fill(j.c.d, data, at, std.num.min(at + (1 << 16), c.to), c.last)
+            let odd: Option<bsv.flow.Odd> = .None
+            bsv.rows.each(j.c.d, data, s.x, 0) { r =>
+                if s.seen < j.end && odd.is_none() {
+                    if s.seen >= j.start {
+                        if r.fields != j.fields { odd = .Some(bsv.flow.Odd { at: bsv.scan.after_end(data, r.start), fields: r.fields }) } else { j.c.push_row(data, s.x, r, mut p.out) }
+                    }
+                    if odd.is_none() {
+                        s.seen += 1
+                        rows += 1
+                    }
+                }
+            }
+            at = s.x.next
+            if odd.is_some() { return bsv.flow.Done { next: at, rows, odd } }
+            if s.seen >= j.end { return bsv.flow.Done { next: at, rows, enough: true } }
+        }
+        bsv.flow.Done { next: at, rows }
+    }
+    fn keep(j: Slice, mut p: bsv.flow.Part) {}
+}
+
+/// The first record to write and the one after the last.
+priv fn range(a: bsv.args.Args) -> (u64, u64) fails { bsv.fault.Fault } {
+    let start = a.number("--start")?
+    let end = a.number("--end")?
+    let len = a.number("--len")?
+    let from = start ?? 0
+    if a.number("--index")? is .Some(i) {
+        if start.is_some() || end.is_some() || len.is_some() { return fail bsv.fault.bad("--index cannot be used with --start, --end or --len") }
+        return (i, i + 1)
+    }
+    if end is .Some(e) {
+        if len.is_some() { return fail bsv.fault.bad("--end and --len cannot be used at the same time.") }
+        if from > e { return fail bsv.fault.bad("The end of the range ($e) must be greater than or\nequal to the start of the range ($from).") }
+        return (from, e)
+    }
+    if len is .Some(n) { return (from, if n > std.u64.MAX - from { std.u64.MAX } else { from + n }) }
+    (from, std.u64.MAX)
+}
+
+pub fn run(a: bsv.args.Args) needs { std.os.Libc, std.tasks.Tasks, std.sys.Env } fails { bsv.fault.Fault } {
+    for name in ["--start", "--end", "--len", "--index"] { let _ = a.number(name)? }
+    let src = bsv.text.Source.new(a.word("<input>"), a.char("--delimiter")?)
+    let bare = bsv.run.no_headers(a)
+    let marks = bsv.index.find(src)?
+    let t = src.open(marks.is_none())?
+    defer t.close()
+    let out = bsv.run.output(a, mut t)?
+    let x = bsv.scan.Index.new()
+    let s = bsv.field.Style {}
+    let head = t.head(mut x)?
+    if !bare && head is .Some(h) { bsv.run.put(out, s, h.fields)? }
+    let (start, end) = range(a)?
+    let p = bsv.flow.Plan { from: 0, fields: 0, before: 0, workers: 1, out }
+    let skip = start
+    let stop = end
+    if head is .Some(h) {
+        p = bsv.flow.Plan { out, workers: 1, ..bsv.flow.Plan.new(t, h, bare) }
+    } else if marks.is_none() { return }
+    if start == end { return }
+    if marks is .Some(m) {
+        let n = m.count(bare)
+        if start >= n { return fail bsv.fault.bad("invalid record index $start (there are $n records)") }
+        let i = start + if bare { 0 } else { 1 }
+        p.from = m.at(i)?
+        // An index knows nothing about lines.
+        t.start = p.from
+        p.before = i
+        skip = 0
+        stop = end - start
+    }
+    if stop == 0 { return }
+    let _: bsv.flow.Outcome<State> = bsv.flow.run(t, p, Slice { c: bsv.rows.Recode.new(t.d, s), fields: p.fields, start: skip, end: stop })?
+}

@@ -1,0 +1,98 @@
+/// Walking through indexed records, and writing them out again.
+namespace bsv.rows
+
+/// One record: its first byte, and which separators are its own.
+@derive(Copy)
+pub struct Row { pub start: u64, pub first: u64, pub fields: u64 }
+
+/// Calls `f` with every record of `x`. Records have `n` fields, or any number if that is 0.
+@inline
+pub fn each(d: bsv.scan.Dialect, data: [u8], x: bsv.scan.Index, n: u64, f: (Row) -> ()) {
+    let start = x.base
+    let i: u64 = 0
+    while i < x.len {
+        let last = i
+        if n > 0 { last += n - 1 } else {
+            while !d.ends_record(data, x.base + x.ends[last].to_u64()) { last += 1 }
+        }
+        f(Row { start, first: i, fields: last + 1 - i })
+        start = bsv.scan.skip_newlines(data, x.base + x.ends[last].to_u64() + 1)
+        i = last + 1
+    }
+}
+
+/// Where field `k` of a record is, with any quotes.
+@inline
+pub fn Row.span(r: Row, x: bsv.scan.Index, k: u64) -> (u64, u64) {
+    let from = if k == 0 { r.start } else { x.base + x.ends[r.first + k - 1].to_u64() + 1 }
+    (from, x.base + x.ends[r.first + k].to_u64())
+}
+
+/// Calls `f` with where field `k` of every record is, given that they all have `n` fields.
+@inline
+pub fn column(data: [u8], x: bsv.scan.Index, n: u64, k: u64, f: (u64, u64) -> ()) {
+    let i = k
+    while i < x.len {
+        let from = if i == 0 { x.base } else { x.base + x.ends[i - 1].to_u64() + 1 }
+        if k == 0 { from = bsv.scan.skip_newlines(data, from) }
+        f(from, x.base + x.ends[i].to_u64())
+        i += n
+    }
+}
+
+/// How records are read and how they are written.
+@derive(Copy)
+pub struct Recode {
+    pub d: bsv.scan.Dialect
+    pub s: bsv.field.Style
+    /// Whether a field that has no quotes in it can stay as it is.
+    pub same: bool
+}
+
+pub fn Recode.new(d: bsv.scan.Dialect, s: bsv.field.Style) -> Recode {
+    Recode { d, s, same: d.quoting && !s.always && d.delim == s.delim && d.quote == s.quote && s.escape == s.quote && s.end == '\n' }
+}
+
+/// Appends a field as it has to be written. `plain` says that it has no quotes.
+@inline
+pub fn Recode.push(c: Recode, raw: [u8], plain: bool, mut out: std.bytes.Bytes) {
+    if plain && c.same { out.push_bytes(raw) } else { c.push_odd(raw, mut out) }
+}
+
+priv fn Recode.push_odd(c: Recode, raw: [u8], mut out: std.bytes.Bytes) {
+    let n = raw.len()
+    if n == 0 || !c.d.quoting || raw[0] != c.d.quote {
+        c.s.push(raw, mut out)
+        return
+    }
+    if c.d.escape.is_none() && std.bytes.find_byte(raw, 1, n, c.d.quote) == n - 1 {
+        // Nothing in it is escaped.
+        let text = raw[1..n - 1]
+        if c.same && c.s.needs(text) { out.push_bytes(raw) } else { c.s.push(text, mut out) }
+        return
+    }
+    let text = std.bytes.Bytes.new()
+    bsv.field.push_plain(c.d, raw, mut text)
+    c.s.push(text.view_of(), mut out)
+}
+
+/// Appends the fields of a record.
+@inline
+pub fn Recode.push_fields(c: Recode, data: [u8], x: bsv.scan.Index, r: Row, mut out: std.bytes.Bytes) {
+    if c.same && !x.quotes {
+        out.push_bytes(data[r.start..r.span(x, r.fields - 1).1])
+        return
+    }
+    for k in 0..r.fields {
+        if k > 0 { out.push_byte(c.s.delim) }
+        let (a, b) = r.span(x, k)
+        c.push(data[a..b], !x.quotes, mut out)
+    }
+}
+
+/// Appends a whole record.
+pub fn Recode.push_row(c: Recode, data: [u8], x: bsv.scan.Index, r: Row, mut out: std.bytes.Bytes) {
+    let from = out.len()
+    c.push_fields(data, x, r, mut out)
+    c.s.finish(from, mut out)
+}

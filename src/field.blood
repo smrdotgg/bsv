@@ -1,0 +1,184 @@
+/// Reading and writing single fields.
+namespace bsv.field
+
+/// Appends what a field says, without its quotes.
+@inline
+pub fn push_plain(d: bsv.scan.Dialect, raw: [u8], mut out: std.bytes.Bytes) {
+    if !d.quoting || raw.is_empty() || raw[0] != d.quote { out.push_bytes(raw) } else { push_quoted(d, raw, mut out) }
+}
+
+/// The same for a field that starts with a quote.
+priv fn push_quoted(d: bsv.scan.Dialect, raw: [u8], mut out: std.bytes.Bytes) {
+    let n = raw.len()
+    if d.escape.is_none() && std.bytes.find_byte(raw, 1, n, d.quote) == n - 1 {
+        out.push_bytes(raw[1..n - 1])
+        return
+    }
+    let at = bsv.scan.At.Field
+    for c in raw {
+        let (next, _) = bsv.scan.step(d, at, c)
+        // Quotes that open or close say nothing, and neither does what escapes another character.
+        let said = match next {
+            .Quoted => at == .Quoted || at == .Escape || at == .Quote
+            .Text => true
+            _ => false
+        }
+        if said { out.push_byte(c) }
+        at = next
+    }
+}
+
+/// How to write fields.
+@derive(Copy)
+pub struct Style {
+    pub delim: u8 = ','
+    pub quote: u8 = '"'
+    /// Written before a quote in a quoted field. Usually another quote.
+    pub escape: u8 = '"'
+    pub always: bool = false
+    pub crlf: bool = false
+    pub end: u8 = '\n'
+}
+
+/// Whether a field has to be in quotes.
+@inline
+pub fn Style.needs(s: Style, text: [u8]) -> bool {
+    if s.always { return true }
+    let lines = s.crlf || s.end == '\n' || s.end == '\r'
+    let r: u8 = if lines { '\r' } else { s.end }
+    let n: u8 = if lines { '\n' } else { s.end }
+    let i: u64 = 0
+    while i + 32 <= text.len() {
+        let v = std.simd.u8x32.load(text, i)
+        if ((v == s.delim) | (v == s.quote) | (v == s.escape) | (v == n) | (v == r)).bitmask() != 0 { return true }
+        i += 32
+    }
+    while i < text.len() {
+        let c = text[i]
+        if c == s.delim || c == s.quote || c == s.escape || c == n || c == r { return true }
+        i += 1
+    }
+    false
+}
+
+/// Appends a field, in quotes if it needs them.
+pub fn Style.push(s: Style, text: [u8], mut out: std.bytes.Bytes) {
+    if !s.needs(text) {
+        out.push_bytes(text)
+        return
+    }
+    out.push_byte(s.quote)
+    let from: u64 = 0
+    while from < text.len() {
+        let to = std.bytes.find_byte(text, from, text.len(), s.quote)
+        out.push_bytes(text[from..to])
+        if to < text.len() {
+            out.push_byte(s.escape)
+            out.push_byte(s.quote)
+        }
+        from = to + 1
+    }
+    out.push_byte(s.quote)
+}
+
+/// Ends a record that starts at `from` in `out`. One with nothing in it gets a pair of quotes, since
+/// it would be an empty line.
+@inline
+pub fn Style.finish(s: Style, from: u64, mut out: std.bytes.Bytes) {
+    if out.len() == from {
+        out.push_byte(s.quote)
+        out.push_byte(s.quote)
+    }
+    if s.crlf { out.push_byte('\r') }
+    out.push_byte(if s.crlf { '\n' } else { s.end })
+}
+
+/// Appends a whole record.
+pub fn Style.push_record(s: Style, fields: Vec<std.bytes.Bytes>, mut out: std.bytes.Bytes) {
+    let from = out.len()
+    for i in 0..fields.len() {
+        if i > 0 { out.push_byte(s.delim) }
+        s.push(fields[i].view_of(), mut out)
+    }
+    s.finish(from, mut out)
+}
+
+/// How long the white space character at `i` is, or 0 if there is none.
+@inline
+pub fn space_at(d: [u8], i: u64) -> u64 {
+    let c = d[i]
+    if c < 0x80 { return if c == ' ' || (c >= 9 && c <= 13) { 1 } else { 0 } }
+    let left = d.len() - i
+    if c == 0xC2 { return if left > 1 && (d[i + 1] == 0x85 || d[i + 1] == 0xA0) { 2 } else { 0 } }
+    if left < 3 { return 0 }
+    let a = d[i + 1]
+    let b = d[i + 2]
+    // U+1680, U+2000 to U+200A, U+2028, U+2029, U+202F, U+205F and U+3000.
+    let is_space = match c {
+        0xE1 => a == 0x9A && b == 0x80
+        0xE2 => (a == 0x80 && (b <= 0x8A || b == 0xA8 || b == 0xA9 || b == 0xAF)) || (a == 0x81 && b == 0x9F)
+        0xE3 => a == 0x80 && b == 0x80
+        _ => false
+    }
+    if is_space { 3 } else { 0 }
+}
+
+/// Text without the white space around it. Anything that isn't UTF-8 stays as it is.
+pub fn trim(d: [u8]) -> [u8] from { d } {
+    let from: u64 = 0
+    let to = d.len()
+    if to == 0 { return d }
+    // Nearly always there is nothing to do.
+    if d[0] > ' ' && d[0] < 0x80 && d[to - 1] > ' ' && d[to - 1] < 0x80 { return d }
+    if !is_utf8(d) { return d }
+    while from < to {
+        let n = space_at(d, from)
+        if n == 0 { break }
+        from += n
+    }
+    while to > from {
+        let at = to - 1
+        while at > from && d[at] & 0xC0 == 0x80 { at -= 1 }
+        let n = space_at(d, at)
+        if n == 0 || at + n != to { break }
+        to = at
+    }
+    d[from..to]
+}
+
+pub fn is_utf8(d: [u8]) -> bool { std.bytes.is_ascii(d) || (try { std.bytes.validate_utf8(d)? }).is_ok() }
+
+/// Whether a field says nothing.
+@inline
+pub fn is_empty(d: bsv.scan.Dialect, raw: [u8]) -> bool {
+    if raw.is_empty() { return true }
+    if !d.quoting || raw[0] != d.quote || raw.len() > 2 { return false }
+    raw.len() == 1 || raw[1] == d.quote
+}
+
+/// What a field says. `room` is where to put it if it isn't there as it is.
+@inline
+pub fn text(d: bsv.scan.Dialect, raw: [u8], mut room: std.bytes.Bytes) -> [u8] from { raw, room } {
+    if raw.is_empty() || !d.quoting || raw[0] != d.quote { return raw }
+    let n = raw.len()
+    if d.escape.is_none() && std.bytes.find_byte(raw, 1, n, d.quote) == n - 1 { return raw[1..n - 1] }
+    room.clear()
+    push_quoted(d, raw, mut room)
+    room.view_of()
+}
+
+/// Appends at most `most` characters of a field, or bytes if it isn't UTF-8, with dots for the rest.
+pub fn push_short(text: [u8], most: Option<u64>, mut out: std.bytes.Bytes) {
+    let end = text.len()
+    if most is .Some(n) && n < end {
+        if is_utf8(text) {
+            end = 0
+            for _ in 0..n {
+                if end == text.len() { break }
+                end += bsv.width.decode(text, end).1
+            }
+        } else { end = n }
+    }
+    out.push_bytes(text[0..end])
+    if end < text.len() { out.push_str("...") }
+}

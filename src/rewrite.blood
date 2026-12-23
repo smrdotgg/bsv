@@ -1,0 +1,129 @@
+/// `select`, `fmt`, `input` and `cat rows`: every record goes out again in some form.
+namespace bsv.rewrite
+
+struct Rewrite {
+    c: bsv.rows.Recode
+    fields: u64
+    /// The columns to write, or none for all.
+    columns: Option<Vec<u64>>
+}
+
+impl bsv.flow.Job<bsv.scan.Index> for Rewrite {
+    fn state(j: Rewrite) -> bsv.scan.Index { bsv.scan.Index.new() }
+    fn work(j: Rewrite, mut s: bsv.scan.Index, data: [u8], c: bsv.flow.Chunk, mut p: bsv.flow.Part) -> bsv.flow.Done {
+        bsv.flow.windows(j.c.d, j.fields, data, c, mut s) { x =>
+            bsv.rows.each(j.c.d, data, x, j.fields) { r =>
+                if j.columns is .Some(columns) { j.push_some(data, x, r, columns, mut p.out) } else { j.c.push_row(data, x, r, mut p.out) }
+            }
+        }
+    }
+    fn keep(j: Rewrite, mut p: bsv.flow.Part) {}
+}
+
+priv fn Rewrite.push_some(j: Rewrite, data: [u8], x: bsv.scan.Index, r: bsv.rows.Row, columns: Vec<u64>, mut out: std.bytes.Bytes) {
+    let from = out.len()
+    let first = true
+    for k in columns {
+        if !first { out.push_byte(j.c.s.delim) }
+        first = false
+        let (a, b) = r.span(x, k)
+        j.c.push(data[a..b], !x.quotes, mut out)
+    }
+    j.c.s.finish(from, mut out)
+}
+
+pub fn select(a: bsv.args.Args) needs { std.os.Libc, std.tasks.Tasks, std.sys.Env } fails { bsv.fault.Fault } {
+    let columns = bsv.columns.parse((a.word("<selection>") ?? std.bytes.Bytes.new()).view_of())?
+    let t = bsv.text.Source.new(a.word("<input>"), a.char("--delimiter")?).open(true)?
+    defer t.close()
+    let out = bsv.run.output(a, mut t)?
+    let x = bsv.scan.Index.new()
+    let bare = bsv.run.no_headers(a)
+    let head = t.head(mut x)?
+    let h = head ?? bsv.text.Head { fields: [], next: 0 }
+    let chosen = columns.of(h.fields, !bare)?
+    let s = bsv.field.Style {}
+    if !bare { bsv.run.put(out, s, chosen.map { k => h.fields[k].clone() })? }
+    if h.fields.is_empty() { return }
+    let p = bsv.flow.Plan { out, ..bsv.flow.Plan.new(t, h, bare) }
+    let _ = bsv.flow.run(t, p, Rewrite { c: bsv.rows.Recode.new(t.d, s), fields: p.fields, columns: .Some(chosen) })?
+}
+
+/// Writes all records of a plan.
+pub fn all(t: bsv.text.Text, p: bsv.flow.Plan, c: bsv.rows.Recode) needs { std.os.Libc, std.tasks.Tasks } fails { bsv.fault.Fault } {
+    let _: bsv.flow.Outcome<bsv.scan.Index> = bsv.flow.run(t, p, Rewrite { c, fields: p.fields, columns: .None })?
+}
+
+/// Copies all records of an input, header or not.
+priv fn copy_all(src: bsv.text.Source, a: bsv.args.Args, s: bsv.field.Style) needs { std.os.Libc, std.tasks.Tasks, std.sys.Env } fails { bsv.fault.Fault } {
+    let t = src.open(true)?
+    defer t.close()
+    let out = bsv.run.output(a, mut t)?
+    let x = bsv.scan.Index.new()
+    let .Some(h) = t.head(mut x)? else { return }
+    let p = bsv.flow.Plan { out, ..bsv.flow.Plan.new(t, h, !bsv.run.toggled()) }
+    let _ = bsv.flow.run(t, p, Rewrite { c: bsv.rows.Recode.new(t.d, s), fields: p.fields, columns: .None })?
+}
+
+pub fn fmt(a: bsv.args.Args) needs { std.os.Libc, std.tasks.Tasks, std.sys.Env } fails { bsv.fault.Fault } {
+    let to = a.char("--out-delimiter")?
+    let s = bsv.field.Style { delim: to ?? ',', crlf: a.has("--crlf"), always: a.has("--quote-always") }
+    if a.has("--ascii") {
+        s.delim = 0x1F
+        s.crlf = false
+        s.end = 0x1E
+    }
+    let from = a.char("--delimiter")?
+    s.quote = a.char("--quote")? ?? '"'
+    s.escape = a.char("--escape")? ?? s.quote
+    copy_all(bsv.text.Source.new(a.word("<input>"), from), a, s)?
+}
+
+pub fn input(a: bsv.args.Args) needs { std.os.Libc, std.tasks.Tasks, std.sys.Env } fails { bsv.fault.Fault } {
+    let src = bsv.text.Source.new(a.word("<input>"), a.char("--delimiter")?)
+    src.d.quote = a.char("--quote")? ?? '"'
+    src.d.escape = a.char("--escape")?
+    src.d.quoting = !a.has("--no-quoting")
+    copy_all(src, a, bsv.field.Style {})?
+}
+
+/// `cat rows`: the records of all inputs, with the header of the first.
+pub fn cat_rows(a: bsv.args.Args) needs { std.os.Libc, std.tasks.Tasks, std.sys.Env } fails { bsv.fault.Fault } {
+    let _ = a.char("--delimiter")?
+    let out = bsv.run.create(a.value("--output"))?
+    let bare = bsv.run.no_headers(a)
+    let fields: u64 = 0
+    let first = true
+    for src in bsv.run.sources(a)? {
+        append(src, bare, first, out, mut fields)?
+        first = false
+    }
+}
+
+/// Appends the records of one input. `fields` is how many the first one written had, or 0.
+priv fn append(src: bsv.text.Source, bare: bool, first: bool, out: i32, mut fields: u64) needs { std.os.Libc, std.tasks.Tasks, std.sys.Env } fails { bsv.fault.Fault } {
+    let t = src.open(true)?
+    defer t.close()
+    let x = bsv.scan.Index.new()
+    let s = bsv.field.Style {}
+    let .Some(h) = t.head(mut x)? else { return }
+    let n = h.fields.len()
+    let p = bsv.flow.Plan { out, ..bsv.flow.Plan.new(t, h, bare) }
+    if first && !bare {
+        bsv.run.put(out, s, h.fields)?
+        fields = n
+    }
+    if fields != 0 && n != fields {
+        let .Some(next) = t.record_at(p.from, mut x)? else { return }
+        // One that doesn't even fit its own file is never written.
+        if next.len() == n {
+            // The csv crate notices only once the fields are written.
+            let b = std.bytes.Bytes.new()
+            s.push_record(next, mut b)
+            bsv.run.write(out, b.view_range(0, b.len() - 1))?
+            return fail bsv.fault.bad("CSV error: found record with $n fields, but the previous record has $fields fields")
+        }
+    }
+    let done: bsv.flow.Outcome<bsv.scan.Index> = bsv.flow.run(t, p, Rewrite { c: bsv.rows.Recode.new(t.d, s), fields: n, columns: .None })?
+    if done.rows > 0 { fields = n }
+}

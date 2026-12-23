@@ -1,0 +1,152 @@
+/// Numbers in fields, as Rust reads and writes them.
+namespace bsv.number
+
+/// What a field says when it is asked for a number.
+@derive(Copy)
+pub enum Number {
+    Whole { n: i64 }
+    Real { x: f64 }
+    None
+}
+
+/// Powers of ten that a float holds exactly.
+const TENS: [f64; 23] = [1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22]
+
+/// Reads a number that is all of `d`: a whole one if it fits, or else the closest float.
+@inline @overflow(wrap)
+pub fn read(d: [u8]) -> Number {
+    let len = d.len()
+    if len == 0 { return .None }
+    let i: u64 = if d[0] == '-' || d[0] == '+' { 1 } else { 0 }
+    let first = i
+    let n: u64 = 0
+    // The first digits, as long as they surely fit.
+    let stop = std.num.min(len, i + 18)
+    while i < stop {
+        let c = d[i] - '0'
+        if c > 9 { break }
+        n = n * 10 + c.to_u64()
+        i += 1
+    }
+    if i == len && i > first { return .Whole { n: if d[0] == '-' { -n.to_i64() } else { n.to_i64() } } }
+    if i < stop && d[i] == '.' {
+        // Few enough digits make a whole number and a power of ten that are both exact, and then so
+        // is one division.
+        let digits = i - first
+        let from = i + 1
+        i = from
+        while i < len && i - from + digits < 16 {
+            let c = d[i] - '0'
+            if c > 9 { break }
+            n = n * 10 + c.to_u64()
+            i += 1
+        }
+        if i == len && i - from + digits > 0 && n < (1 << 53) {
+            let x = n.to_f64() / TENS[i - from]
+            return .Real { x: if d[0] == '-' { -x } else { x } }
+        }
+    }
+    read_odd(d)
+}
+
+/// The same for numbers that are long, have an exponent, or aren't any.
+@inline(never) @overflow(wrap)
+priv fn read_odd(d: [u8]) -> Number {
+    let len = d.len()
+    let i: u64 = if d[0] == '-' || d[0] == '+' { 1 } else { 0 }
+    let first = i
+    while i < len && d[i] - '0' <= 9 { i += 1 }
+    let digits = i - first
+    if i == len {
+        if digits == 0 { return .None }
+        if whole(d, first) is .Some(n) { return .Whole { n } }
+        return real(d)
+    }
+    if digits == 0 && (std.bytes.eq(d[first..], "inf") || std.bytes.eq(d[first..], "NaN")) { return real(d) }
+    if d[i] == '.' {
+        let from = i + 1
+        i = from
+        while i < len && d[i] - '0' <= 9 { i += 1 }
+        digits += i - from
+    }
+    if digits == 0 { return .None }
+    if i < len {
+        if d[i] != 'e' && d[i] != 'E' { return .None }
+        i += 1
+        if i < len && (d[i] == '-' || d[i] == '+') { i += 1 }
+        if i == len { return .None }
+        while i < len {
+            if d[i] - '0' > 9 { return .None }
+            i += 1
+        }
+    }
+    real(d)
+}
+
+/// Digits from `first` on as a whole number, if it fits.
+@overflow(wrap)
+priv fn whole(d: [u8], first: u64) -> Option<i64> {
+    let n: u64 = 0
+    for i in first..d.len() {
+        let c = (d[i] - '0').to_u64()
+        if n > (std.u64.MAX - c) / 10 { return .None }
+        n = n * 10 + c
+    }
+    let most: u64 = 1 << 63
+    if d[0] == '-' { return if n <= most { .Some((0 - n).to_i64()) } else { .None } }
+    if n < most { .Some(n.to_i64()) } else { .None }
+}
+
+priv fn real(d: [u8]) -> Number {
+    match try { std.num.parse_f64_bytes(d)? } {
+        .Ok(x) => .Real { x }
+        .Err(_) => .None
+    }
+}
+
+/// Appends a float with as few digits as tell it from any other, and never with an exponent.
+pub fn push(x: f64, mut out: std.bytes.Bytes) {
+    if x == 0.0 {
+        out.push_byte('0')
+        return
+    }
+    let s = ""
+    std.text.push_f64_shortest_compact(mut s, x)
+    let b = std.bytes.of_str(s)
+    let cut = std.bytes.find_byte(b, 0, b.len(), 'e')
+    if cut == b.len() {
+        out.push_bytes(b)
+        return
+    }
+    let i: u64 = 0
+    if b[0] == '-' {
+        out.push_byte('-')
+        i = 1
+    }
+    let digits = std.bytes.Bytes.new()
+    // Where the point goes among the digits.
+    let point: i64 = 0
+    let dot = std.bytes.find_byte(b, i, cut, '.')
+    point = (dot - i).to_i64()
+    for k in i..cut { if b[k] != '.' { digits.push_byte(b[k]) } }
+    let down = b[cut + 1] == '-'
+    let shift: i64 = 0
+    for k in cut + 1..b.len() { if b[k] != '-' && b[k] != '+' { shift = shift * 10 + (b[k] - '0').to_i64() } }
+    point += if down { -shift } else { shift }
+    if point <= 0 {
+        out.push_str("0.")
+        for _ in point..0 { out.push_byte('0') }
+        out.push_bytes(digits.view_of())
+        return
+    }
+    let n = digits.len()
+    let p = point.to_u64()
+    if p >= n {
+        out.push_bytes(digits.view_of())
+        for _ in n..p { out.push_byte('0') }
+        return
+    }
+    out.push_bytes(digits.view_range(0, p))
+    out.push_byte('.')
+    out.push_bytes(digits.view_range(p, n))
+}

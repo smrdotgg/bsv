@@ -1,0 +1,45 @@
+/// `search`: the records with a field that a pattern matches.
+namespace bsv.search
+
+struct Search { c: bsv.rows.Recode, fields: u64, columns: Vec<u64>, pattern: regex.Matcher, invert: bool }
+
+struct State { x: bsv.scan.Index, room: std.bytes.Bytes, scratch: regex.Scratch }
+
+impl bsv.flow.Job<State> for Search {
+    fn state(j: Search) -> State { State { x: bsv.scan.Index.new(), room: std.bytes.Bytes.new(), scratch: j.pattern.scratch() } }
+    fn work(j: Search, mut s: State, data: [u8], c: bsv.flow.Chunk, mut p: bsv.flow.Part) -> bsv.flow.Done {
+        bsv.flow.windows(j.c.d, j.fields, data, c, mut s.x) { x =>
+            bsv.rows.each(j.c.d, data, x, j.fields) { r =>
+                let hit = false
+                for k in j.columns {
+                    let (a, b) = r.span(x, k)
+                    let text = if x.quotes { bsv.field.text(j.c.d, data[a..b], mut s.room) } else { data[a..b] }
+                    if j.pattern.is_match_bytes_at_scratch(text, 0, mut s.scratch) {
+                        hit = true
+                        break
+                    }
+                }
+                if hit != j.invert { j.c.push_row(data, x, r, mut p.out) }
+            }
+        }
+    }
+    fn keep(j: Search, mut p: bsv.flow.Part) {}
+}
+
+pub fn run(a: bsv.args.Args) needs { std.os.Libc, std.tasks.Tasks, std.sys.Env } fails { bsv.fault.Fault } {
+    let columns = bsv.columns.parse((a.value("--select") ?? std.bytes.Bytes.new()).view_of())?
+    let src = bsv.text.Source.new(a.word("<input>"), a.char("--delimiter")?)
+    let pattern = bsv.pattern.compile(bsv.fault.text_of((a.word("<regex>") ?? std.bytes.Bytes.new()).view_of()), a.has("--ignore-case"))?
+    let t = src.open(true)?
+    defer t.close()
+    let out = bsv.run.output(a, mut t)?
+    let x = bsv.scan.Index.new()
+    let bare = bsv.run.no_headers(a)
+    let h = t.head(mut x)? ?? bsv.text.Head { fields: [], next: 0 }
+    let chosen = columns.of(h.fields, !bare)?
+    let s = bsv.field.Style {}
+    if !bare { bsv.run.put(out, s, h.fields)? }
+    if h.fields.is_empty() { return }
+    let p = bsv.flow.Plan { out, ..bsv.flow.Plan.new(t, h, bare) }
+    let _: bsv.flow.Outcome<State> = bsv.flow.run(t, p, Search { c: bsv.rows.Recode.new(t.d, s), fields: p.fields, columns: chosen, pattern, invert: a.has("--invert-match") })?
+}

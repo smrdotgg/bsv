@@ -1,0 +1,318 @@
+/// Reading command lines the way docopt does, going by the help text.
+namespace bsv.args
+
+/// An option as its help line gives it.
+priv struct Flag {
+    short: u8 = 0
+    long: str = ""
+    /// Whether an argument follows.
+    takes: bool = false
+    fallback: Option<str> = .None
+}
+
+priv struct Seen { flag: u64, value: Option<std.bytes.Bytes> }
+
+/// A command line that fits the help text.
+pub struct Args {
+    priv flags: Vec<Flag>
+    priv seen: Vec<Seen>
+    /// Arguments by the name they have in the help text, such as `<input>`.
+    priv words: Vec<(str, std.bytes.Bytes)>
+}
+
+/// The parts of a usage line between spaces.
+priv fn parts(line: str) -> Vec<str> { line.split(" ").filter { p => !p.is_empty() } }
+
+/// The options a help text describes.
+priv fn flags_of(help: str) -> Vec<Flag> {
+    let flags: Vec<Flag> = []
+    for line in help.lines() {
+        let t = line.trim()
+        if t.starts_with("-") {
+            let f = Flag {}
+            // Two spaces end the names.
+            let names = match try { t.find("  ")? } {
+                .Ok(at) => t[0..at].clone()
+                .Err(_) => t.clone()
+            }
+            for p in parts(names.replace(",", " ")) {
+                if p.starts_with("--") { f.long = p.clone() } else if p.starts_with("-") { f.short = p.byte(1) } else { f.takes = true }
+            }
+            flags.push(f)
+        }
+        if flags.is_empty() { continue }
+        if try { t.find("[default: ")? } is .Ok(at) {
+            let last = flags.len() - 1
+            flags[last].fallback = .Some(t[at + 10..t.len() - 1].clone())
+        }
+    }
+    flags
+}
+
+/// The lines that say how a command is used, without the program's name.
+priv fn forms_of(help: str) -> Vec<Vec<str>> {
+    let forms: Vec<Vec<str>> = []
+    let inside = false
+    for line in help.lines() {
+        if line == "Usage:" { inside = true } else if inside {
+            if line.is_empty() { break }
+            let p = parts(line)
+            p.reverse()
+            let _ = p.pop() ?? ""
+            p.reverse()
+            forms.push(p)
+        }
+    }
+    forms
+}
+
+/// What follows `Usage:`, with that.
+priv fn usage_of(help: str) -> str {
+    let from = help.find("Usage:") ?? 0
+    let to = help.find_from("\n\n", from) ?? help.len()
+    help[from..to].clone()
+}
+
+/// How the program calls itself: by the name of what it replaces if it was started by that.
+pub fn named(text: str, program: str) -> str { if program == "xsv" { text.clone() } else { text.replace("xsv", program) } }
+
+priv fn wrong(what: std.bytes.Bytes, help: str, program: str) -> bsv.fault.Fault {
+    let text = what.clone()
+    text.push_str("\n\n")
+    text.push_str(named(usage_of(help), program))
+    .Bad { text }
+}
+
+priv fn bytes(parts: Vec<[u8]>) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    for p in parts { out.push_bytes(p) }
+    out
+}
+
+priv fn Flag.name(f: Flag) -> str { if f.long.is_empty() { text_of_short(f.short) } else { f.long.clone() } }
+
+priv fn text_of_short(c: u8) -> str { bsv.fault.text_of(['-', c]) }
+
+/// How many letters to change, add or drop to make one name of the other.
+priv fn distance(a: [u8], b: [u8]) -> u64 {
+    let row: Vec<u64> = Vec.from_fn(b.len() + 1) { i => i }
+    for i in 0..a.len() {
+        let corner = row[0]
+        row[0] = i + 1
+        for j in 0..b.len() {
+            let change = corner + if a[i] == b[j] { 0 } else { 1 }
+            corner = row[j + 1]
+            row[j + 1] = std.num.min(change, std.num.min(corner, row[j]) + 1)
+        }
+    }
+    row[b.len()]
+}
+
+/// Where the first white space at or after `at` is, or the end.
+priv fn space_from(a: [u8], at: u64) -> u64 {
+    let i = at
+    while i < a.len() && bsv.field.space_at(a, i) == 0 { i += 1 }
+    i
+}
+
+/// Whether docopt takes this for one or more short options.
+priv fn is_short(a: [u8]) -> bool { a.len() >= 2 && a[0] == '-' && a[1] != '-' && space_from(a, 2) == a.len() }
+
+/// Whether docopt takes this for a long option. White space can only come in its argument.
+priv fn is_long(a: [u8]) -> bool {
+    if a.len() < 3 || a[0] != '-' || a[1] != '-' { return false }
+    let space = space_from(a, 2)
+    if space == a.len() { return true }
+    std.bytes.find_byte(a, 2, space, '=') < space && a[2] != '=' && std.bytes.find_byte(a, 0, a.len(), '\n') == a.len()
+}
+
+/// Reads `argv`, which doesn't include the program's name. With `first`, options come before
+/// anything else or not at all.
+pub fn read(help: str, argv: Vec<std.bytes.Bytes>, first: bool, program: str) -> Args fails { bsv.fault.Fault } {
+    let flags = flags_of(help)
+    let forms = forms_of(help)
+    let seen: Vec<Seen> = []
+    let words: Vec<std.bytes.Bytes> = []
+    let done = false
+    let i: u64 = 0
+    while i < argv.len() {
+        let a: [u8] = argv[i].view_of()
+        i += 1
+        let open = !done && (!first || words.is_empty())
+        if open && is_short(a) {
+            let at: u64 = 1
+            while at < a.len() {
+                let .Some(k) = flags.find_index { f => f.short == a[at] } else {
+                    // The whole letter, which can take more than one byte.
+                    let end = at + 1
+                    while end < a.len() && a[end] & 0xC0 == 0x80 { end += 1 }
+                    return fail wrong(bytes([std.bytes.of_str("Unknown flag: '-").view_of(), a[at..end], std.bytes.of_str("'").view_of()]), help, program)
+                }
+                at += 1
+                if !flags[k].takes {
+                    seen.push(Seen { flag: k, value: .None })
+                    continue
+                }
+                let value = std.bytes.Bytes.new()
+                if at < a.len() { value.push_bytes(a[at..]) } else {
+                    if i == argv.len() { return fail missing(flags[k], help, program) }
+                    value = argv[i].clone()
+                    i += 1
+                }
+                seen.push(Seen { flag: k, value: .Some(value) })
+                break
+            }
+        } else if open && is_long(a) {
+            let cut = std.bytes.find_byte(a, 0, a.len(), '=')
+            let .Some(k) = flags.find_index { f => std.bytes.eq(f.long, a[0..cut]) } else {
+                let text = bytes([std.bytes.of_str("Unknown flag: '").view_of(), a[0..cut], std.bytes.of_str("'").view_of()])
+                if closest(flags, forms, a[0..cut]) is .Some(near) { text.push_str(". Did you mean '$near'?") }
+                return fail wrong(text, help, program)
+            }
+            let value: Option<std.bytes.Bytes> = .None
+            if cut < a.len() {
+                if !flags[k].takes {
+                    return fail wrong(bytes([std.bytes.of_str("Flag '${flags[k].long}' cannot have an argument, but found '").view_of(), a[cut + 1..], std.bytes.of_str("'.").view_of()]), help, program)
+                }
+                value = .Some(bytes([a[cut + 1..]]))
+            } else if flags[k].takes {
+                if i == argv.len() { return fail missing(flags[k], help, program) }
+                value = .Some(argv[i].clone())
+                i += 1
+            }
+            seen.push(Seen { flag: k, value })
+        } else if !done && std.bytes.eq(a, "--") { done = true } else { words.push(argv[i - 1].clone()) }
+    }
+    for form in forms {
+        if fit(form, flags, seen, words) is .Some(named_words) {
+            let args = Args { flags, seen, words: named_words }
+            if args.has("--help") {
+                let text = named(help, program)
+                if first { text.push(bsv.help.COMMANDS.trim_end_view()) }
+                return fail .Show { text: std.bytes.Bytes.from_vec(std.bytes.of_str(text)) }
+            }
+            return args
+        }
+    }
+    fail wrong(std.bytes.Bytes.from_vec(std.bytes.of_str("Invalid arguments.")), help, program)
+}
+
+priv fn missing(f: Flag, help: str, program: str) -> bsv.fault.Fault {
+    wrong(std.bytes.Bytes.from_vec(std.bytes.of_str("Expected argument for flag '${f.name()}' but reached end of arguments.")), help, program)
+}
+
+/// The option or command that was probably meant.
+priv fn closest(flags: Vec<Flag>, forms: Vec<Vec<str>>, name: [u8]) -> Option<str> {
+    let best: Option<str> = .None
+    let least: u64 = 3
+    let names: Vec<str> = []
+    for f in flags { if !f.long.is_empty() { names.push(f.long.clone()) } }
+    for form in forms {
+        for p in form { if !p.starts_with("<") && !p.starts_with("[") && !p.starts_with("-") { names.push(p.clone()) } }
+    }
+    for n in names {
+        let d = distance(name, n)
+        if d < least {
+            least = d
+            best = .Some(n.clone())
+        }
+    }
+    best
+}
+
+/// Gives the words of a command line the names they have in a usage line, if they fit it.
+priv fn fit(form: Vec<str>, flags: Vec<Flag>, seen: Vec<Seen>, words: Vec<std.bytes.Bytes>) -> Option<Vec<(str, std.bytes.Bytes)>> {
+    let out: Vec<(str, std.bytes.Bytes)> = []
+    let at: u64 = 0
+    let any = false
+    let help = false
+    for p in form {
+        if p == "[options]" { any = true } else if p == "--help" { help = true } else if p == "[--]" {} else if p.starts_with("[") {
+            let many = p.ends_with("...]")
+            let name = p[1..if many { p.len() - 4 } else { p.len() - 1 }].clone()
+            while at < words.len() {
+                out.push((name.clone(), words[at].clone()))
+                at += 1
+                if !many { break }
+            }
+        } else {
+            if at == words.len() || (!p.starts_with("<") && !std.bytes.eq(words[at].view_of(), p)) { return .None }
+            out.push((p.clone(), words[at].clone()))
+            at += 1
+        }
+    }
+    if at < words.len() { return .None }
+    for i in 0..seen.len() {
+        for j in 0..i { if seen[j].flag == seen[i].flag { return .None } }
+        if !any && !(help && flags[seen[i].flag].long == "--help") { return .None }
+    }
+    if help && seen.is_empty() { return .None }
+    .Some(out)
+}
+
+pub fn Args.has(a: Args, long: str) -> bool {
+    for s in a.seen { if a.flags[s.flag].long == long { return true } }
+    false
+}
+
+/// The argument of an option, or its default.
+pub fn Args.value(a: Args, long: str) -> Option<std.bytes.Bytes> {
+    for s in a.seen { if a.flags[s.flag].long == long { return s.value.clone() } }
+    for f in a.flags {
+        if f.long == long && f.fallback is .Some(t) { return .Some(std.bytes.Bytes.from_vec(std.bytes.of_str(t))) }
+    }
+    .None
+}
+
+/// A whole number, as Rust reads one.
+pub fn number(b: [u8]) -> Option<u64> {
+    let i: u64 = if b.len() > 1 && b[0] == '+' { 1 } else { 0 }
+    if b.is_empty() { return .None }
+    let n: u64 = 0
+    while i < b.len() {
+        if b[i] < '0' || b[i] > '9' { return .None }
+        let digit = (b[i] - '0').to_u64()
+        if n > (std.u64.MAX - digit) / 10 { return .None }
+        n = n * 10 + digit
+        i += 1
+    }
+    .Some(n)
+}
+
+priv fn count_of(b: [u8], name: str) -> u64 fails { bsv.fault.Fault } {
+    if std.bytes.trim_ascii(b).is_empty() { return 0 }
+    match number(b) {
+        .Some(n) => n
+        .None => return fail bsv.fault.bad("Could not deserialize '${bsv.fault.text_of(b)}' to u64 for '$name'.")
+    }
+}
+
+/// The argument of an option that takes a number.
+pub fn Args.number(a: Args, long: str) -> Option<u64> fails { bsv.fault.Fault } {
+    if a.value(long) is .Some(v) { return .Some(count_of(v.view_of(), long)?) }
+    .None
+}
+
+pub fn Args.word_number(a: Args, name: str) -> u64 fails { bsv.fault.Fault } { count_of((a.word(name) ?? std.bytes.Bytes.new()).view_of(), name)? }
+
+/// The argument of an option that takes one character.
+pub fn Args.char(a: Args, long: str) -> Option<u8> fails { bsv.fault.Fault } {
+    let .Some(v) = a.value(long) else { return .None }
+    let b: [u8] = v.view_of()
+    if std.bytes.eq(b, "\\t") { return .Some('\t') }
+    if b.len() != 1 { return fail bsv.fault.bad("Could not convert '${bsv.fault.text_of(b)}' to a single ASCII character.") }
+    .Some(b[0])
+}
+
+/// The first argument of a name.
+pub fn Args.word(a: Args, name: str) -> Option<std.bytes.Bytes> {
+    for w in a.words { if w.0 == name { return .Some(w.1.clone()) } }
+    .None
+}
+
+/// All arguments of a name.
+pub fn Args.many(a: Args, name: str) -> Vec<std.bytes.Bytes> {
+    let out: Vec<std.bytes.Bytes> = []
+    for w in a.words { if w.0 == name { out.push(w.1.clone()) } }
+    out
+}

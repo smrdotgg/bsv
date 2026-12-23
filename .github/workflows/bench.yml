@@ -1,0 +1,91 @@
+name: Benchmark
+
+# Runs by hand. Results are in the run's summary and artifacts.
+on:
+  workflow_dispatch:
+    inputs:
+      only:
+        description: Only cases whose name contains this
+        default: ""
+      tools:
+        description: Only these programs, such as xsv,zsv
+        default: ""
+      runs:
+        description: Runs of each program per case
+        default: "5"
+      scale:
+        description: Size of the inputs, 1 being half a gigabyte
+        default: "1"
+      machines:
+        description: Which machines, as JSON
+        default: '["linux-x64", "linux-arm64", "macos-arm64"]'
+
+permissions:
+  contents: read
+
+jobs:
+  rivals:
+    name: rivals (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        name: ${{ fromJSON(inputs.machines) }}
+        include:
+          - { name: linux-x64, os: ubuntu-24.04 }
+          - { name: linux-arm64, os: ubuntu-24.04-arm }
+          - { name: macos-arm64, os: macos-15 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: rivals
+          key: rivals-${{ matrix.name }}-${{ hashFiles('bench/rivals.sh', 'tests/xsv.sh') }}
+      - run: bench/rivals.sh rivals
+
+  bench:
+    name: ${{ matrix.name }} ${{ matrix.part }}
+    needs: rivals
+    strategy:
+      fail-fast: false
+      matrix:
+        name: ${{ fromJSON(inputs.machines) }}
+        # It takes long, so each machine does some of the cases.
+        part: ${{ fromJSON(inputs.only == '' && '["1/4", "2/4", "3/4", "4/4"]' || '["1/1"]') }}
+        include:
+          - { name: linux-x64, os: ubuntu-24.04 }
+          - { name: linux-arm64, os: ubuntu-24.04-arm }
+          - { name: macos-arm64, os: macos-15 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/blood
+      - run: blood build --release -o bsv
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: rivals
+          key: rivals-${{ matrix.name }}-${{ hashFiles('bench/rivals.sh', 'tests/xsv.sh') }}
+      - run: bench/rivals.sh rivals
+      - shell: bash
+        env:
+          ONLY: ${{ inputs.only }}
+          TOOLS: ${{ inputs.tools }}
+          RUNS: ${{ inputs.runs }}
+          SCALE: ${{ inputs.scale }}
+          PART: ${{ matrix.part }}
+        run: |
+          file=bench-${{ matrix.name }}-${PART%/*}
+          code=0; python3 bench/bench.py ./bsv --rivals rivals --runs "$RUNS" --scale "$SCALE" ${ONLY:+--only "$ONLY"} ${TOOLS:+--tools "$TOOLS"} --part "$PART" --json "$file.json" | tee bench.txt || code=1
+          { echo "### ${{ matrix.name }} $PART"; echo '```'; cat bench.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit ${PIPESTATUS[0]:-$code}
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: bench-${{ matrix.name }}-${{ strategy.job-index }}
+          path: bench-*.json

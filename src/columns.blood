@@ -1,0 +1,140 @@
+/// Choosing columns: `1,4`, `name`, `3-`, `!a-b`, `"odd, name"`, `name[2]`.
+namespace bsv.columns
+
+priv enum End {
+    First
+    Last
+    Number { n: u64 }
+    Name { name: std.bytes.Bytes, nth: u64 }
+}
+
+priv struct Span { from: End, to: Option<End> }
+
+/// A selection before it is known which columns there are.
+pub struct Columns { priv spans: Vec<Span>, priv invert: bool }
+
+priv struct Parser { text: std.bytes.Bytes, at: u64 }
+
+/// The next character, or 0 at the end.
+priv fn Parser.peek(p: Parser) -> u8 { if p.at < p.text.len() { p.text.byte(p.at) } else { 0 } }
+
+priv fn Parser.over(p: Parser) -> bool { p.at >= p.text.len() }
+
+/// Whether a selector ends here.
+priv fn Parser.ended(p: Parser) -> bool { p.over() || p.peek() == ',' }
+
+pub fn parse(text: [u8]) -> Columns fails { bsv.fault.Fault } {
+    let invert = !text.is_empty() && text[0] == '!'
+    let p = Parser { text: std.bytes.Bytes.from_vec(text[if invert { 1 } else { 0 }..].to_vec()), at: 0 }
+    let spans: Vec<Span> = []
+    while !p.over() {
+        let from = if p.peek() == '-' { End.First } else { p.one()? }
+        let to: Option<End> = .None
+        if p.peek() == '-' {
+            p.at += 1
+            to = .Some(if p.ended() { End.Last } else { p.one()? })
+        }
+        if !p.ended() {
+            let end = p.at + 1
+            while end < p.text.len() && p.text.byte(end) & 0xC0 == 0x80 { end += 1 }
+            return fail bsv.fault.bad("Expected end of field but got '${bsv.fault.text_of(p.text.view_range(p.at, end))}' instead.")
+        }
+        spans.push(Span { from, to })
+        p.at += 1
+    }
+    Columns { spans, invert }
+}
+
+priv fn Parser.one(mut p: Parser) -> End fails { bsv.fault.Fault } {
+    let name = std.bytes.Bytes.new()
+    if p.peek() == '"' && !p.over() {
+        p.at += 1
+        loop {
+            if p.over() { return fail bsv.fault.bad("Unclosed quote, missing closing \".") }
+            let c = p.peek()
+            p.at += 1
+            if c == '"' {
+                if p.peek() != '"' { break }
+                // It stays doubled, as in xsv.
+                p.at += 1
+                name.push_byte('"')
+            }
+            name.push_byte(c)
+        }
+    } else {
+        while !p.ended() && p.peek() != '-' && p.peek() != '[' {
+            name.push_byte(p.peek())
+            p.at += 1
+        }
+    }
+    if p.peek() == '[' {
+        p.at += 1
+        let from = p.at
+        while !p.over() && p.peek() != ']' { p.at += 1 }
+        if p.over() { return fail bsv.fault.bad("Unclosed index bracket, missing closing ].") }
+        let digits: [u8] = p.text.view_range(from, p.at)
+        let nth = match bsv.args.number(digits) {
+            .Some(n) => n
+            .None => return fail bsv.fault.bad("Could not convert '${bsv.fault.text_of(digits)}' to an integer: ${why_not(digits)}")
+        }
+        p.at += 1
+        return .Name { name, nth }
+    }
+    if bsv.args.number(name.view_of()) is .Some(n) { return .Number { n } }
+    .Name { name, nth: 0 }
+}
+
+/// What is wrong with a number, in Rust's words.
+priv fn why_not(b: [u8]) -> str {
+    if b.is_empty() { return "cannot parse integer from empty string" }
+    for i in 0..b.len() {
+        if (b[i] < '0' || b[i] > '9') && !(i == 0 && b[i] == '+' && b.len() > 1) { return "invalid digit found in string" }
+    }
+    "number too large to fit in target type"
+}
+
+priv fn End.find(e: End, header: Vec<std.bytes.Bytes>, names: bool) -> u64 fails { bsv.fault.Fault } {
+    match e {
+        .First => 0
+        .Last => if header.is_empty() { 0 } else { header.len() - 1 }
+        .Number { n } => {
+            if n < 1 || n > header.len() { return fail bsv.fault.bad("Selector index $n is out of bounds. Index must be >= 1 and <= ${header.len()}.") }
+            n - 1
+        }
+        .Name { name, nth } => {
+            let text = bsv.fault.text_of(name.view_of())
+            if !names { return fail bsv.fault.bad("Cannot use names ('$text') in selection with --no-headers set.") }
+            let found: u64 = 0
+            for i in 0..header.len() {
+                if std.bytes.eq(header[i].view_of(), name.view_of()) {
+                    if found == nth { return i }
+                    found += 1
+                }
+            }
+            if found == 0 { return fail bsv.fault.bad("Selector name '$text' does not exist as a named header in the given CSV data.") }
+            return fail bsv.fault.bad("Selector index '$nth' for name '$text' is out of bounds. Must be >= 0 and <= ${found - 1}.")
+        }
+    }
+}
+
+/// The columns this means in a file with this first record, counted from 0. Names only work if
+/// that record is a header.
+pub fn Columns.of(c: Columns, header: Vec<std.bytes.Bytes>, names: bool) -> Vec<u64> fails { bsv.fault.Fault } {
+    let n = header.len()
+    let out: Vec<u64> = []
+    if c.spans.is_empty() {
+        if !c.invert { for i in 0..n { out.push(i) } }
+        return out
+    }
+    for s in c.spans {
+        let from = s.from.find(header, names)?
+        if s.to is .Some(e) {
+            let to = e.find(header, names)?
+            if from <= to { for i in from..to + 1 { out.push(i) } } else { for i in 0..from - to + 1 { out.push(from - i) } }
+        } else { out.push(from) }
+    }
+    if !c.invert { return out }
+    let rest: Vec<u64> = []
+    for i in 0..n { if !out.contains(i) { rest.push(i) } }
+    rest
+}

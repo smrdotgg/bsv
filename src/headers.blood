@@ -1,0 +1,35 @@
+/// `headers`: the names of the columns.
+namespace bsv.headers
+
+pub fn run(a: bsv.args.Args) needs { std.os.Libc } fails { bsv.fault.Fault } {
+    let sources = bsv.run.sources(a)?
+    let names: Vec<std.bytes.Bytes> = []
+    for src in sources {
+        for f in first_record(src)? {
+            if !a.has("--intersect") || !(names.any { n => std.bytes.eq(n.view_of(), f.view_of()) }) { names.push(f.clone()) }
+        }
+    }
+    let just = a.has("--just-names")
+    let out = std.bytes.Bytes.new()
+    let t = bsv.tabs.Tabs.new(2, 2)
+    let line = std.bytes.Bytes.new()
+    for i in 0..names.len() {
+        line.clear()
+        if sources.len() == 1 && !just {
+            line.push_u64(i + 1)
+            line.push_byte('\t')
+        }
+        line.push_bytes(names[i].view_of())
+        line.push_byte('\n')
+        if just { out.push_bytes(line.view_of()) } else { t.push(line.view_of(), mut out) }
+    }
+    t.flush(mut out)
+    bsv.run.write(1, out.view_of())?
+}
+
+priv fn first_record(src: bsv.text.Source) -> Vec<std.bytes.Bytes> needs { std.os.Libc } fails { bsv.fault.Fault } {
+    let t = src.open(true)?
+    defer t.close()
+    let x = bsv.scan.Index.new()
+    if t.head(mut x)? is .Some(h) { h.fields } else { [] }
+}

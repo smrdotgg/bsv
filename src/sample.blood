@@ -1,0 +1,93 @@
+/// `sample`: records picked at random, each as likely as any other.
+namespace bsv.sample
+
+/// Random numbers, one after the other. This is SplitMix64.
+struct Dice { state: u64 }
+
+@overflow(wrap)
+priv fn Dice.next(mut d: Dice) -> u64 {
+    d.state += 0x9e37_79b9_7f4a_7c15
+    let z = d.state
+    z = (z ^ (z >> 30)) * 0xbf58_476d_1ce4_e5b9
+    z = (z ^ (z >> 27)) * 0x94d0_49bb_1331_11eb
+    z ^ (z >> 31)
+}
+
+/// A number below `n`.
+priv fn Dice.below(mut d: Dice, n: u64) -> u64 { d.next().mul_wide(n).hi }
+
+struct Sample { c: bsv.rows.Recode, fields: u64, size: u64, seed: u64 }
+
+struct State { x: bsv.scan.Index, dice: Dice, seen: u64, kept: Vec<std.bytes.Bytes> }
+
+impl bsv.flow.Job<State> for Sample {
+    fn state(j: Sample) -> State { State { x: bsv.scan.Index.new(), dice: Dice { state: j.seed }, seen: 0, kept: [] } }
+    // Only one worker does this. It keeps the first records, and each one after that takes the place
+    // of one of those less and less often. A record with the wrong number of fields only matters if
+    // it is one to keep.
+    fn work(j: Sample, mut s: State, data: [u8], c: bsv.flow.Chunk, mut p: bsv.flow.Part) -> bsv.flow.Done {
+        let at = c.from
+        let rows: u64 = 0
+        while at < c.to {
+            s.x.fill(j.c.d, data, at, std.num.min(at + (1 << 16), c.to), c.last)
+            let odd: Option<bsv.flow.Odd> = .None
+            bsv.rows.each(j.c.d, data, s.x, 0) { r =>
+                if odd.is_none() {
+                    s.seen += 1
+                    let i = if s.seen <= j.size { s.seen - 1 } else { s.dice.below(s.seen) }
+                    if i < j.size && r.fields != j.fields { odd = .Some(bsv.flow.Odd { at: bsv.scan.after_end(data, r.start), fields: r.fields }) } else {
+                        if i < j.size {
+                            if i == s.kept.len() { s.kept.push(std.bytes.Bytes.new()) }
+                            s.kept[i].clear()
+                            j.c.push_row(data, s.x, r, mut s.kept[i])
+                        }
+                        rows += 1
+                    }
+                }
+            }
+            if odd.is_some() { return bsv.flow.Done { next: at, rows, odd } }
+            at = s.x.next
+            if s.x.cut { break }
+        }
+        bsv.flow.Done { next: at, rows }
+    }
+    fn keep(j: Sample, mut p: bsv.flow.Part) {}
+}
+
+pub fn run(a: bsv.args.Args) needs { std.os.Libc, std.tasks.Tasks, std.sys.Env, std.sys.Random } fails { bsv.fault.Fault } {
+    let size = a.word_number("<sample-size>")?
+    let src = bsv.text.Source.new(a.word("<input>"), a.char("--delimiter")?)
+    let bare = bsv.run.no_headers(a)
+    let out = bsv.run.create(a.value("--output"))?
+    let marks = bsv.index.find(src)?
+    let t = src.open(true)?
+    defer t.close()
+    let x = bsv.scan.Index.new()
+    let s = bsv.field.Style {}
+    let .Some(h) = t.head(mut x)? else { return }
+    if !bare { bsv.run.put(out, s, h.fields)? }
+    let seed: u64 = 0
+    match try { std.sys.Random.bytes(8)? } {
+        .Ok(b) => for c in b { seed = (seed << 8) | c.to_u64() }
+        .Err(e) => return fail bsv.fault.os(e)
+    }
+    let b = std.bytes.Bytes.new()
+    if marks is .Some(m) && size <= m.count(bare) / 10 {
+        // An index leads straight to a few records.
+        let dice = Dice { state: seed }
+        let n = m.count(bare)
+        let taken = std.Set.new<u64>()
+        while taken.len() < size {
+            let i = dice.below(n)
+            if taken.contains(i) { continue }
+            taken.insert(i)
+            if t.record_at(m.at(i + if bare { 0 } else { 1 })?, mut x)? is .Some(fields) { s.push_record(fields, mut b) }
+        }
+        bsv.run.write(out, b.view_of())?
+        return
+    }
+    let p = bsv.flow.Plan { workers: 1, ..bsv.flow.Plan.new(t, h, bare) }
+    let done: bsv.flow.Outcome<State> = bsv.flow.run(t, p, Sample { c: bsv.rows.Recode.new(t.d, s), fields: p.fields, size, seed })?
+    for r in done.states[0].kept { b.push_bytes(r.view_of()) }
+    bsv.run.write(out, b.view_of())?
+}

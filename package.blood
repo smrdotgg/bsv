@@ -1,0 +1,9 @@
+/// `bsv`: a CSV toolkit that takes the place of xsv.
+Package {
+    name: "bsv"
+    version: "0.1.0"
+    src: "src"
+    entry: "bsv.main"
+    deps: [Dep { name: "regex", source: .Blood, caps: [] }]
+    ffi: Ffi {}
+}

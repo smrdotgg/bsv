@@ -1,0 +1,53 @@
+name: Install
+
+# Tries the command in the README on fresh systems, after every release and once a week.
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  runner:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      # GitHub can give the previous release for a while.
+      - if: github.event_name == 'workflow_run'
+        run: sleep 60
+      - run: |
+          curl -fsSL https://raw.githubusercontent.com/${{ github.repository }}/main/install.sh | sh
+          ln -s bsv ~/.local/bin/xsv
+          export PATH="$HOME/.local/bin:$PATH"
+          xsv --version | grep 'like xsv'
+          [ "$(printf 'x,y\nb,1\na,2\n' | xsv sort | xsv select y | tr -d '\n')" = y21 ]
+
+  distro:
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["debian:12", "debian:13", "fedora:latest", "rockylinux:9", "amazonlinux:2023", "opensuse/tumbleweed", "archlinux:latest"]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      # GitHub can give the previous release for a while.
+      - if: github.event_name == 'workflow_run'
+        run: sleep 60
+      - run: |
+          cat > try.sh <<'EOF'
+          command -v curl >/dev/null || { apt-get update -q && apt-get install -yq curl ca-certificates; } >/dev/null 2>&1
+          command -v tar >/dev/null || { dnf install -yq tar gzip || zypper -q install -y tar gzip; } >/dev/null 2>&1
+          set -e
+          curl -fsSL https://raw.githubusercontent.com/${{ github.repository }}/main/install.sh | sh
+          test "$(printf 'x,y\nb,1\na,2\n' | ~/.local/bin/bsv sort | ~/.local/bin/bsv select y | tr -d '\n')" = y21
+          EOF
+          docker run --rm -v "$PWD/try.sh:/try.sh" "${{ matrix.image }}" bash /try.sh

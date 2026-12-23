@@ -1,0 +1,416 @@
+/// `stats`: what kind of values each column has, and what they add up to.
+///
+/// Sums and means are floats, so the order they are added up in shows in the last digits. Workers
+/// only read the numbers of their chunk, and those are then added up in the order of the input.
+namespace bsv.stats
+
+/// The kinds of values, each of which can become any later one but [[NOTHING]].
+const NOTHING: u8 = 1
+const WHOLE: u8 = 2
+const REAL: u8 = 4
+const TEXT: u8 = 8
+/// Something that isn't UTF-8.
+const UNKNOWN: u8 = 16
+
+/// What a chunk has in one column.
+pub struct Lane {
+    /// The kinds of values there are.
+    kinds: u8
+    /// The numbers up to the first value that isn't one.
+    numbers: Vec<f64>
+    /// The same with a zero for each empty value, if those count.
+    padded: Vec<f64>
+    /// How many whole numbers come before the first other one, and what they are like.
+    wholes: u64
+    sum: i64
+    least: i64
+    most: i64
+    /// Of all numbers but those that aren't any.
+    low: f64
+    high: f64
+    shortest: u64
+    longest: u64
+    /// The first and last text there is.
+    first: std.bytes.Bytes
+    last: std.bytes.Bytes
+    any: bool
+}
+
+priv fn Lane.new() -> Lane {
+    Lane {
+        kinds: 0, numbers: [], padded: [], wholes: 0, sum: 0, least: std.i64.MAX, most: std.i64.MIN, low: 1.0 / 0.0, high: -1.0 / 0.0
+        shortest: std.u64.MAX, longest: 0, first: std.bytes.Bytes.new(), last: std.bytes.Bytes.new(), any: false
+    }
+}
+
+pub fn Lane.clear(mut l: Lane) {
+    l.kinds = 0
+    l.numbers.clear()
+    l.padded.clear()
+    l.wholes = 0
+    l.sum = 0
+    l.least = std.i64.MAX
+    l.most = std.i64.MIN
+    l.low = 1.0 / 0.0
+    l.high = -1.0 / 0.0
+    l.shortest = std.u64.MAX
+    l.longest = 0
+    l.first.clear()
+    l.last.clear()
+    l.any = false
+}
+
+/// Takes the next value.
+@inline @overflow(wrap)
+priv fn Lane.add(mut l: Lane, text: [u8], nulls: bool) {
+    let n = text.len()
+    if n < l.shortest { l.shortest = n }
+    if n > l.longest { l.longest = n }
+    if n == 0 {
+        l.kinds |= NOTHING
+        if nulls && l.kinds < TEXT { l.padded.push(0.0) }
+        return
+    }
+    if !l.any || std.bytes.cmp(text, l.first.view_of()) == .Less {
+        l.first.clear()
+        l.first.push_bytes(text)
+    }
+    if !l.any || std.bytes.cmp(text, l.last.view_of()) == .Greater {
+        l.last.clear()
+        l.last.push_bytes(text)
+    }
+    l.any = true
+    if l.kinds >= TEXT {
+        // Only that it isn't even text could still matter.
+        if l.kinds < UNKNOWN && !bsv.field.is_utf8(text) { l.kinds |= UNKNOWN }
+        return
+    }
+    let x = 0.0f64
+    match bsv.number.read(text) {
+        .Whole { n: v } => {
+            x = v.to_f64()
+            if l.kinds & REAL == 0 {
+                l.wholes += 1
+                l.sum += v
+                if v < l.least { l.least = v }
+                if v > l.most { l.most = v }
+            }
+            l.kinds |= WHOLE
+        }
+        .Real { x: v } => {
+            x = v
+            l.kinds |= REAL
+        }
+        .None => {
+            l.kinds |= if bsv.field.is_utf8(text) { TEXT } else { UNKNOWN }
+            return
+        }
+    }
+    if x < l.low { l.low = x }
+    if x > l.high { l.high = x }
+    l.numbers.push(x)
+    if nulls { l.padded.push(x) }
+}
+
+/// What a column has so far.
+struct Total {
+    kinds: u8
+    sum: i64
+    /// Takes over from the whole sum at the first number that isn't whole.
+    real: f64
+    least: i64
+    most: i64
+    low: f64
+    high: f64
+    /// How many numbers there were.
+    numbers: u64
+    shortest: u64
+    longest: u64
+    first: std.bytes.Bytes
+    last: std.bytes.Bytes
+    any: bool
+    /// How many values the mean and the variance are of.
+    size: u64
+    mean: f64
+    variance: f64
+    values: Vec<f64>
+}
+
+priv fn Total.new() -> Total {
+    Total {
+        kinds: 0, sum: 0, real: 0.0, least: std.i64.MAX, most: std.i64.MIN, low: 0.0, high: 0.0, numbers: 0, shortest: std.u64.MAX, longest: 0
+        first: std.bytes.Bytes.new(), last: std.bytes.Bytes.new(), any: false, size: 0, mean: 0.0, variance: 0.0, values: []
+    }
+}
+
+/// Adds up a chunk.
+@overflow(wrap)
+priv fn Total.take(mut t: Total, l: Lane, nulls: bool, median: bool) {
+    if l.shortest < t.shortest { t.shortest = l.shortest }
+    if l.longest > t.longest { t.longest = l.longest }
+    if l.any {
+        if !t.any || std.bytes.cmp(l.first.view_of(), t.first.view_of()) == .Less { t.first = l.first.clone() }
+        if !t.any || std.bytes.cmp(l.last.view_of(), t.last.view_of()) == .Greater { t.last = l.last.clone() }
+        t.any = true
+    }
+    if t.kinds < TEXT {
+        let xs: [f64] = l.numbers[..]
+        let from: u64 = 0
+        if t.kinds & REAL == 0 {
+            t.sum += l.sum
+            if l.least < t.least { t.least = l.least }
+            if l.most > t.most { t.most = l.most }
+            from = l.wholes
+            if from < xs.len() {
+                t.real = t.sum.to_f64() + xs[from]
+                from += 1
+            }
+        }
+        let real = t.real
+        for i in from..xs.len() { real += xs[i] }
+        t.real = real
+        if !xs.is_empty() {
+            // Nothing is less than what isn't a number, so if that comes first, it stays.
+            if t.numbers == 0 {
+                let odd = xs[0] != xs[0]
+                t.low = if odd { xs[0] } else { l.low }
+                t.high = if odd { xs[0] } else { l.high }
+            } else {
+                if l.low < t.low { t.low = l.low }
+                if l.high > t.high { t.high = l.high }
+            }
+            t.numbers += xs.len()
+        }
+        t.spread(if nulls { l.padded[..] } else { xs })
+        if median { for x in xs { t.values.push(x) } }
+    }
+    t.kinds |= l.kinds
+}
+
+/// The mean and the variance, by Welford's method.
+priv fn Total.spread(mut t: Total, xs: [f64]) {
+    let mean = t.mean
+    let variance = t.variance
+    let n = t.size.to_f64()
+    for x in xs {
+        let old = mean
+        let q = variance * n
+        n += 1.0
+        mean += (x - old) / n
+        variance = (q + (x - old) * (x - mean)) / n
+    }
+    t.mean = mean
+    t.variance = variance
+    t.size += xs.len()
+}
+
+struct Stats {
+    d: bsv.scan.Dialect
+    fields: u64
+    columns: Vec<u64>
+    nulls: bool
+    median: bool
+    /// Whether to count how often each value comes up.
+    count: bool
+    totals: view std.sync.Mutex<Vec<Total>>
+}
+
+struct State { x: bsv.scan.Index, room: std.bytes.Bytes, tables: Vec<bsv.frequency.Counts> }
+
+impl bsv.flow.Job<State> for Stats {
+    fn start(j: Stats) { j.totals.with { mut t => for i in 0..t.len() { t[i] = Total.new() } } }
+    fn state(j: Stats) -> State {
+        State { x: bsv.scan.Index.new(), room: std.bytes.Bytes.new(), tables: if j.count { Vec.from_fn(j.columns.len()) { _ => bsv.frequency.Counts.new() } } else { [] } }
+    }
+    fn work(j: Stats, mut s: State, data: [u8], c: bsv.flow.Chunk, mut p: bsv.flow.Part) -> bsv.flow.Done {
+        while p.lanes.len() < j.columns.len() { p.lanes.push(Lane.new()) }
+        bsv.flow.windows(j.d, j.fields, data, c, mut s.x) { x =>
+            for i in 0..j.columns.len() {
+                bsv.rows.column(data, x, j.fields, j.columns[i]) { a, b =>
+                    let text = if x.quotes { bsv.field.text(j.d, data[a..b], mut s.room) } else { data[a..b] }
+                    p.lanes[i].add(text, j.nulls)
+                    if j.count { s.tables[i].add(text, 0, text.len()) }
+                }
+            }
+        }
+    }
+    fn keep(j: Stats, mut p: bsv.flow.Part) {
+        let lanes = std.mem.take(mut p.lanes)
+        j.totals.with { mut t => for i in 0..std.num.min(lanes.len(), t.len()) { t[i].take(lanes[i], j.nulls, j.median) } }
+        p.lanes = lanes
+    }
+}
+
+/// The value in the middle, or between the two there. The values change places.
+priv fn middle(mut v: Vec<f64>) -> Option<f64> {
+    let n = v.len()
+    if n == 0 { return .None }
+    let odd = false
+    for x in v { if x != x { odd = true } }
+    if odd {
+        let order: Vec<u64> = Vec.from_fn(n) { i => i }
+        bsv.steady.sort(mut order) { a, b => v[a] < v[b] }
+        return .Some(if n % 2 == 1 { v[order[n / 2]] } else { (v[order[n / 2 - 1]] + v[order[n / 2]]) / 2.0 })
+    }
+    let k = n / 2
+    pick(mut v, k)
+    if n % 2 == 1 { return .Some(v[k]) }
+    // The one before it is the greatest of those that aren't after it.
+    let low = v[0]
+    for i in 0..k { if v[i] > low { low = v[i] } }
+    .Some((low + v[k]) / 2.0)
+}
+
+/// Puts the element that belongs at `k` there, with none before it that is greater and none after
+/// it that is less. This is Wirth's way of finding it.
+priv fn pick(mut v: Vec<f64>, k: u64) {
+    let from: u64 = 0
+    let to = v.len()
+    let rounds: u64 = 0
+    while from + 1 < to {
+        rounds += 1
+        if rounds > 200 {
+            // Somebody made this up to be slow.
+            v.sort_unstable_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+            return
+        }
+        let (a, b, c) = (v[from], v[k], v[to - 1])
+        let pivot = if (a <= b) == (b <= c) { b } else if (b <= a) == (a <= c) { a } else { c }
+        // What is before `i` isn't greater than the pivot, and what is at `j` or after isn't less.
+        let i = from
+        let j = to
+        while i < j {
+            while v[i] < pivot { i += 1 }
+            while v[j - 1] > pivot { j -= 1 }
+            if i < j {
+                let x = v[i]
+                v[i] = v[j - 1]
+                v[j - 1] = x
+                i += 1
+                j -= 1
+            }
+        }
+        if j <= k { from = i }
+        if k < i { to = j }
+    }
+}
+
+/// The value that comes up most, the way xsv finds it: it goes through all values in order, and one
+/// that comes up as often as the best so far makes it forget that one.
+priv fn mode(c: bsv.frequency.Counts) -> Option<u64> {
+    let more: Vec<u64> = []
+    for i in 0..c.counts.len() { if c.counts[i] > 1 { more.push(i) } }
+    more.sort_unstable_by { a, b => c.keys.compare(a, b) }
+    let best: Option<u64> = .None
+    let times: u64 = 1
+    for i in more {
+        if c.counts[i] > times {
+            best = .Some(i)
+            times = c.counts[i]
+        } else if c.counts[i] == times {
+            best = .None
+            times = 1
+        }
+    }
+    best
+}
+
+priv fn lossy(b: std.bytes.Bytes) -> std.bytes.Bytes { std.bytes.Bytes.from_vec(std.bytes.of_str(bsv.fault.text_of(b.view_of()))) }
+
+/// Appends the record of a column, after its name.
+priv fn Total.show(mut t: Total, table: Option<bsv.frequency.Counts>, median: bool, with_mode: bool, distinct: bool, mut out: std.bytes.Bytes) {
+    let s = bsv.field.Style {}
+    let real = t.kinds < TEXT && t.kinds & REAL != 0
+    let whole = !real && t.kinds < TEXT && t.kinds & WHOLE != 0
+    let text = t.kinds >= TEXT
+    out.push_str(if real { ",Float," } else if whole { ",Integer," } else if t.kinds >= UNKNOWN { ",Unknown," } else if text { ",Unicode," } else { ",NULL," })
+    if whole { out.push_i64(t.sum) } else if real { bsv.number.push(t.real, mut out) }
+    out.push_byte(',')
+    if whole {
+        out.push_i64(t.least)
+        out.push_byte(',')
+        out.push_i64(t.most)
+    } else if real {
+        bsv.number.push(t.low, mut out)
+        out.push_byte(',')
+        bsv.number.push(t.high, mut out)
+    } else if text {
+        s.push(lossy(t.first).view_of(), mut out)
+        out.push_byte(',')
+        s.push(lossy(t.last).view_of(), mut out)
+    } else { out.push_byte(',') }
+    out.push_byte(',')
+    if t.shortest <= t.longest {
+        out.push_u64(t.shortest)
+        out.push_byte(',')
+        out.push_u64(t.longest)
+    } else { out.push_byte(',') }
+    out.push_byte(',')
+    if real || whole {
+        bsv.number.push(t.mean, mut out)
+        out.push_byte(',')
+        bsv.number.push(t.variance.sqrt(), mut out)
+    } else { out.push_byte(',') }
+    if median {
+        out.push_byte(',')
+        if middle(mut t.values) is .Some(x) { bsv.number.push(x, mut out) }
+    }
+    if table is .Some(c) {
+        if with_mode {
+            out.push_byte(',')
+            if mode(c) is .Some(i) {
+                let b = std.bytes.Bytes.new()
+                c.keys.push_to(i, mut b)
+                s.push(lossy(b).view_of(), mut out)
+            } else { out.push_str("N/A") }
+        }
+        if distinct {
+            out.push_byte(',')
+            out.push_u64(c.keys.len())
+        }
+    }
+    out.push_byte('\n')
+}
+
+pub fn run(a: bsv.args.Args) needs { std.os.Libc, std.tasks.Tasks, std.sys.Env } fails { bsv.fault.Fault } {
+    let columns = bsv.columns.parse((a.value("--select") ?? std.bytes.Bytes.new()).view_of())?
+    let all = a.has("--everything")
+    let with_mode = all || a.has("--mode")
+    let distinct = all || a.has("--cardinality")
+    let median = all || a.has("--median")
+    let jobs = a.number("--jobs")? ?? 0
+    let src = bsv.text.Source.new(a.word("<input>"), a.char("--delimiter")?)
+    let bare = bsv.run.no_headers(a)
+    let out = bsv.run.create(a.value("--output"))?
+    let _ = bsv.index.find(src)?
+    let t = src.open(true)?
+    defer t.close()
+    let x = bsv.scan.Index.new()
+    let h = t.head(mut x)? ?? bsv.text.Head { fields: [], next: 0 }
+    let chosen = columns.of(h.fields, !bare)?
+    let count = with_mode || distinct
+    let totals = std.sync.Mutex.new(Vec.from_fn(chosen.len()) { _ => Total.new() })
+    let tables: Vec<bsv.frequency.Counts> = Vec.from_fn(if count { chosen.len() } else { 0 }) { _ => bsv.frequency.Counts.new() }
+    let done = try {
+        if !h.fields.is_empty() {
+            let p = bsv.flow.Plan { exact: count, ..bsv.flow.Plan.new(t, h, bare) }
+            if jobs > 0 { p.workers = std.num.min(p.workers, jobs) }
+            let o: bsv.flow.Outcome<State> = bsv.flow.run(t, p, Stats { d: t.d, fields: p.fields, columns: chosen.clone(), nulls: a.has("--nulls"), median, count, totals })?
+            for s in o.states { for i in 0..s.tables.len() { tables[i].merge(s.tables[i]) } }
+        }
+    }
+    let sums = totals.into_inner()
+    done?
+    let b = std.bytes.Bytes.new()
+    b.push_str("field,type,sum,min,max,min_length,max_length,mean,stddev")
+    if median { b.push_str(",median") }
+    if with_mode { b.push_str(",mode") }
+    if distinct { b.push_str(",cardinality") }
+    b.push_byte('\n')
+    let s = bsv.field.Style {}
+    for i in 0..chosen.len() {
+        if a.has("--no-headers") { b.push_u64(i) } else { s.push(h.fields[chosen[i]].view_of(), mut b) }
+        sums[i].show(if count { .Some(std.mem.replace(mut tables[i], bsv.frequency.Counts.new())) } else { .None }, median, with_mode, distinct, mut b)
+    }
+    bsv.run.write(out, b.view_of())?
+}

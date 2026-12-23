@@ -1,0 +1,395 @@
+/// Going through all records of an input with several workers.
+///
+/// A file in memory is cut into chunks. Where the first record of a chunk starts is a guess, since
+/// quotes far before it can change what it means. Results are put together in order, and by then it
+/// is known where the chunk before really ended. A chunk that started in the wrong place is done
+/// again. Something that is read once is handed out in blocks of whole records, so nothing has to be
+/// guessed.
+namespace bsv.flow
+
+/// Text for one worker. The records that start in `from..to` are its own.
+@derive(Copy)
+pub struct Chunk {
+    pub from: u64
+    pub to: u64
+    /// Whether the end of the text ends the last record.
+    pub last: bool
+    /// How far into the input the text starts.
+    pub base: u64
+    /// Whether no other chunk comes before.
+    pub first: bool
+}
+
+/// A record with the wrong number of fields.
+@derive(Copy)
+pub struct Odd { pub at: u64, pub fields: u64 }
+
+/// What came of a chunk.
+@derive(Copy)
+pub struct Done {
+    /// Where the record after the last one starts.
+    pub next: u64
+    pub rows: u64
+    /// The record right after those, if it is why the rest is missing.
+    pub odd: Option<Odd> = .None
+    /// Nothing after this is of interest.
+    pub enough: bool = false
+}
+
+@derive(Copy)
+pub struct Plan {
+    /// Where the first record starts.
+    pub from: u64
+    /// How many fields each record has to have, or 0 if that doesn't matter.
+    pub fields: u64
+    /// How many records come before.
+    pub before: u64
+    pub workers: u64
+    /// Bytes in a chunk.
+    pub chunk: u64 = CHUNK
+    /// Where the output goes. Nothing is written if this is negative.
+    pub out: i32 = 1
+    /// Whether the workers' states matter in the end, so that none may have seen a record that isn't
+    /// one.
+    pub exact: bool = false
+}
+
+/// The complaint about a record with `found` fields after one with `fields`.
+pub fn unequal(record: u64, line: u64, byte: u64, found: u64, fields: u64) -> bsv.fault.Fault {
+    bsv.fault.bad("CSV error: record $record (line: $line, byte: $byte): found record with $found fields, but the previous record has $fields fields")
+}
+
+/// What to do with the records.
+pub trait Job<S> {
+    /// Called before anything else, which can happen again if a run has to be repeated.
+    fn start(j: Self) {}
+    /// What a worker needs for itself.
+    fn state(j: Self) -> S from {}
+    /// Goes through the records of a chunk. This has to give the same whenever it is done again.
+    fn work(j: Self, mut s: S, data: [u8], c: Chunk, mut p: Part) -> Done
+    /// Gets each part, in order, once its output is written.
+    fn keep(j: Self, mut p: Part)
+}
+
+/// What a worker makes of a chunk. Most commands only need `out`.
+pub struct Part {
+    pub out: std.bytes.Bytes
+    pub words: Vec<u64>
+    pub count: u64
+    /// What each column has, for `stats`.
+    pub lanes: Vec<bsv.stats.Lane>
+    /// What to write where, for a command that writes many files.
+    pub pieces: Vec<Piece>
+}
+
+/// Text for a file: `text`, and then `from..to` of the part's `out`.
+pub struct Piece {
+    pub path: std.bytes.Bytes
+    /// Whether this is the first piece of its file.
+    pub fresh: bool
+    pub text: std.bytes.Bytes
+    pub from: u64
+    pub to: u64
+    /// Whether to create the directories the file is in.
+    pub dirs: bool
+}
+
+pub fn Part.new() -> Part { Part { out: std.bytes.Bytes.new(), words: [], count: 0, lanes: [], pieces: [] } }
+
+pub fn Part.clear(mut p: Part) {
+    p.out.clear()
+    p.words.clear()
+    p.count = 0
+    p.pieces.clear()
+    for i in 0..p.lanes.len() { p.lanes[i].clear() }
+}
+
+/// Writes the pieces.
+pub fn Part.deliver(p: Part) needs { std.os.Libc } fails { bsv.fault.Fault } {
+    for w in p.pieces {
+        let raw = 0i32
+        let how = std.os.O_WRONLY | std.os.O_CREAT | if w.fresh { std.os.O_TRUNC } else { std.os.O_APPEND }
+        if w.fresh && w.dirs { bsv.run.make_dirs(bsv.run.parent(w.path.view_of()))? }
+        match try { std.os.open_bytes(w.path.view_of(), how, 0o666)? } {
+            .Ok(fd) => raw = std.os.into_raw(move fd)
+            .Err(e) => return fail bsv.fault.os(e)
+        }
+        let done = try {
+            if !w.text.is_empty() { std.os.write_raw_all(raw, w.text.view_of())? }
+            if w.to > w.from { std.os.write_raw_all(raw, p.out.view_range(w.from, w.to))? }
+        }
+        std.os.close_quiet(std.os.from_raw(raw))
+        if done is .Err(e) { return fail bsv.fault.os(e) }
+    }
+}
+
+priv struct Finished { part: Part, chunk: Chunk, done: Done, lines: u64 }
+
+/// Finished chunks that wait for their turn.
+priv struct Turn {
+    ready: Vec<Option<Finished>>
+    next: u64
+    busy: bool
+    spare: Vec<Part>
+    /// Where the next chunk has to start.
+    start: u64
+    /// Where each chunk so far had to start.
+    starts: Vec<u64>
+    /// A guess was wrong, and that spoiled a state.
+    spoiled: bool
+    rows: u64
+    lines: u64
+}
+
+/// What a worker takes at a time.
+const CHUNK: u64 = 1 << 20
+/// What a worker indexes at a time. The index and the text have to fit in its cache.
+const WINDOW: u64 = 1 << 17
+/// Less than this for each worker isn't worth starting one.
+const SHARE: u64 = 1 << 19
+
+/// A number from the environment.
+priv fn setting(name: str) -> Option<u64> needs { std.sys.Env } {
+    let .Some(v) = std.sys.Env.var(name) else { return .None }
+    if bsv.args.number(v) is .Some(n) && n > 0 { .Some(n) } else { .None }
+}
+
+/// How many workers to use for so much text. `BSV_THREADS` sets it for any amount.
+pub fn workers_for(bytes: u64) -> u64 needs { std.os.Libc, std.sys.Env } {
+    if setting("BSV_THREADS") is .Some(n) { return std.num.min(n, 256) }
+    std.num.clamp(bytes / SHARE, 1, std.os.cpu_count())
+}
+
+/// The plan for everything after the header, or for everything if it isn't one.
+pub fn Plan.new(t: bsv.text.Text, h: bsv.text.Head, no_headers: bool) -> Plan needs { std.os.Libc, std.sys.Env } {
+    let size = if t.whole { t.data().len() } else { t.held_size() }
+    Plan { from: if no_headers { t.start } else { h.next }, fields: h.fields.len(), before: if no_headers { 0 } else { 1 }, workers: workers_for(size), chunk: setting("BSV_CHUNK") ?? CHUNK }
+}
+
+/// What came of a run.
+pub struct Outcome<S> { pub rows: u64, pub states: Vec<S>, priv starts: Vec<u64>, priv spoiled: bool }
+
+/// Finds out where every chunk starts.
+struct Learn { d: bsv.scan.Dialect }
+
+impl Job<bsv.scan.Index> for Learn {
+    fn state(j: Learn) -> bsv.scan.Index { bsv.scan.Index.new() }
+    fn work(j: Learn, mut s: bsv.scan.Index, data: [u8], c: Chunk, mut p: Part) -> Done { windows(j.d, 0, data, c, mut s) { _ => () } }
+    fn keep(j: Learn, mut p: Part) {}
+}
+
+/// What the workers of one run share.
+priv linear struct Crew {
+    turn: std.sync.Mutex<Turn>
+    fault: std.sync.Mutex<Option<bsv.fault.Fault>>
+    claim: std.sync.Atomic<u64>
+    stop: std.sync.Atomic<bool>
+    /// Finished chunks can only pile up while an earlier one runs. A permit is taken before a chunk
+    /// is, so the earliest chunk always has one.
+    permits: std.sync.Semaphore
+    slots: u64
+}
+
+/// Goes through the records of `t`. Gives how many there are, and what the workers' states are in
+/// the end. With one worker, that has seen everything once and in order. With more, a state may have
+/// seen records that aren't any, unless the plan is exact.
+pub fn run<S, J: Job<S> + std.Shareable>(t: bsv.text.Text, p: Plan, j: J) -> Outcome<S> needs { std.tasks.Tasks, std.os.Libc } fails { bsv.fault.Fault } {
+    let o: Outcome<S> = go(t, p, [], j)?
+    if !o.spoiled { return o }
+    // This hardly ever happens. Now find out first, and then there is nothing to guess.
+    let learned: Outcome<bsv.scan.Index> = go(t, Plan { out: -1, exact: false, fields: 0, ..p }, [], Learn { d: t.d })?
+    go(t, p, learned.starts, j)?
+}
+
+/// Does a run, given where the chunks start if that is known.
+priv fn go<S, J: Job<S> + std.Shareable>(t: bsv.text.Text, p: Plan, known: Vec<u64>, j: J) -> Outcome<S> needs { std.tasks.Tasks, std.os.Libc } fails { bsv.fault.Fault } {
+    j.start()
+    let slots = p.workers * 4
+    let start = if t.whole { bsv.scan.skip_newlines(t.data(), p.from) } else { 0 }
+    let crew = Crew {
+        turn: std.sync.Mutex.new(Turn { ready: Vec.from_fn(slots) { _ => .None }, next: 0, busy: false, spare: [], start, starts: [start], spoiled: false, rows: 0, lines: 0 })
+        fault: std.sync.Mutex.new(Option<bsv.fault.Fault>.None)
+        claim: std.sync.Atomic.new(0u64)
+        stop: std.sync.Atomic.new(false)
+        permits: std.sync.Semaphore.new(slots)
+        slots
+    }
+    // Even one task would start the task pool, which takes longer than a small file.
+    let states: Vec<S> = []
+    if p.workers == 1 {
+        let s = j.state()
+        labor(t, p, crew, known, j, mut s)
+        states.push(s)
+    } else {
+        states = std.tasks.run_workers(p.workers) { _ =>
+            let s = j.state()
+            labor(t, p, crew, known, j, mut s)
+            s
+        }
+    }
+    let Crew { turn, fault, claim: _, stop: _, permits: _, slots: _ } = move crew
+    let end = turn.into_inner()
+    let why = fault.into_inner()
+    if why.take() is .Some(f) { return fail f }
+    Outcome<S> { rows: end.rows, states, starts: end.starts, spoiled: end.spoiled }
+}
+
+/// Stops handing out work.
+priv fn Crew.give_up(c: Crew, move f: bsv.fault.Fault) {
+    let why: Option<bsv.fault.Fault> = .Some(move f)
+    c.fault.with { mut q => if q.is_none() { q = why.take() } }
+    c.halt()
+}
+
+priv fn Crew.halt(c: Crew) {
+    c.stop.store(true, .Relaxed)
+    c.permits.release(1 << 20)
+}
+
+/// Puts a finished chunk in line. True if the caller has to settle it now.
+priv fn Crew.finish(c: Crew, i: u64, move f: Finished) -> bool {
+    let done: Option<Finished> = .Some(move f)
+    c.turn.with { mut q =>
+        q.ready[i % c.slots] = done.take()
+        let mine = !q.busy && q.next == i
+        if mine { q.busy = true }
+        mine
+    }
+}
+
+/// Makes the next chunk the first in line, and takes back the part of the one before. True if the
+/// next one is finished.
+priv fn Crew.advance(c: Crew, move f: Finished) -> bool {
+    let done = f.done
+    let lines = f.lines
+    let part: Option<Part> = .Some(f.part)
+    c.turn.with { mut q =>
+        if part.take() is .Some(used) {
+            used.clear()
+            q.spare.push(used)
+        }
+        q.start = done.next
+        q.starts.push(done.next)
+        q.rows += done.rows
+        q.lines += lines
+        q.next += 1
+        q.busy = q.ready[q.next % c.slots].is_some()
+        q.busy
+    }
+}
+
+/// One worker's share of [[run]].
+priv fn labor<S, J: Job<S> + std.Shareable>(t: bsv.text.Text, p: Plan, c: Crew, known: Vec<u64>, j: J, mut s: S) needs { std.os.Libc } {
+    let block = std.bytes.Bytes.new()
+    loop {
+        c.permits.acquire(1)
+        if c.stop.load(.Relaxed) { return }
+        let i: u64 = 0
+        let chunk = Chunk { from: 0, to: 0, last: true, base: 0, first: false }
+        if t.whole {
+            i = c.claim.fetch_add(1, .Relaxed)
+            let len = t.data().len()
+            let from = p.from + i * p.chunk
+            if from >= len {
+                c.permits.release(1)
+                return
+            }
+            chunk.first = i == 0
+            // On its own, a worker knows where the chunk before ended.
+            chunk.from = if i < known.len() { known[i] } else if p.workers == 1 || i == 0 { c.turn.with { mut q => q.start } } else { bsv.scan.guess(t.d, t.data(), from) }
+            chunk.to = std.num.min(from + p.chunk, len)
+        } else {
+            match try { t.next_block(p.from, mut block)? } {
+                .Ok(b) => {
+                    let .Some(k) = b else {
+                        c.permits.release(1)
+                        return
+                    }
+                    i = k.number
+                    chunk = Chunk { from: bsv.scan.skip_newlines(block.view_of(), k.from), to: k.to, last: true, base: k.base, first: i == 0 }
+                    block.truncate(k.to)
+                }
+                .Err(f) => {
+                    c.give_up(f)
+                    return
+                }
+            }
+        }
+        let data: [u8] = if t.whole { t.data() } else { block.view_of() }
+        let one = c.turn.with { mut q => q.spare.pop() ?? Part.new() }
+        let done = if chunk.from < chunk.to { j.work(mut s, data, chunk, mut one) } else { Done { next: chunk.from, rows: 0 } }
+        // A file's lines can still be counted when somebody asks.
+        let lines = if t.whole { 0 } else { std.bytes.count_byte(data[0..if done.odd is .Some(o) { o.at } else { data.len() }], '\n') }
+        let mine = c.finish(i, Finished { part: one, chunk, done, lines })
+        if mine { settle(t, p, c, j, mut s) }
+    }
+}
+
+/// Puts finished chunks together until the next one isn't finished.
+priv fn settle<S, J: Job<S> + std.Shareable>(t: bsv.text.Text, p: Plan, c: Crew, j: J, mut s: S) needs { std.os.Libc } {
+    let more = true
+    while more {
+        let (taken, start, rows, lines) = c.turn.with { mut q =>
+            let at = q.next % c.slots
+            (q.ready[at].take(), q.start, q.rows, q.lines)
+        }
+        let .Some(f) = taken else { return }
+        if t.whole && f.chunk.from != start {
+            // The guess was wrong.
+            if p.exact {
+                c.turn.with { mut q => q.spoiled = true }
+                c.halt()
+                return
+            }
+            f.part = Part.new()
+            f.chunk.from = start
+            f.done = if start < f.chunk.to { j.work(mut s, t.data(), f.chunk, mut f.part) } else { Done { next: start, rows: 0 } }
+        }
+        let fault: Option<bsv.fault.Fault> = .None
+        if p.out >= 0 && !f.part.out.is_empty() && try { std.os.write_raw_all(p.out, f.part.out.view_of())? } is .Err(e) { fault = .Some(bsv.fault.os(e)) }
+        if fault.is_none() {
+            j.keep(mut f.part)
+            if try { f.part.deliver()? } is .Err(e) { fault = .Some(e) }
+        }
+        if fault.is_none() && f.done.odd is .Some(o) {
+            let line = 1 + lines + if t.whole { std.bytes.count_byte(t.data()[t.start..o.at], '\n') } else { f.lines }
+            let at = f.chunk.base + o.at - if t.whole { t.start_of_file() } else { 0 }
+            fault = .Some(unequal(p.before + rows + f.done.rows, line, at, o.fields, p.fields))
+        }
+        if fault.take() is .Some(why) {
+            c.give_up(why)
+            return
+        }
+        let enough = f.done.enough
+        more = c.advance(f)
+        if enough {
+            c.halt()
+            return
+        }
+        c.permits.release(1)
+    }
+}
+
+/// Indexes a chunk bit by bit and hands on what is found. Records stop at one that doesn't have
+/// `fields` fields, unless that is 0.
+@inline
+pub fn windows(d: bsv.scan.Dialect, fields: u64, data: [u8], c: Chunk, mut x: bsv.scan.Index, each: (bsv.scan.Index) -> ()) -> Done {
+    let at = c.from
+    let rows: u64 = 0
+    while at < c.to {
+        x.fill(d, data, at, std.num.min(at + WINDOW, c.to), c.last)
+        let odd: Option<Odd> = .None
+        if fields != 0 && x.odd_one(d, data, fields) is .Some(found) {
+            let (good, n) = found
+            let before = if good == 0 { at } else { x.base + x.ends[good * fields - 1].to_u64() + 1 }
+            odd = .Some(Odd { at: bsv.scan.after_end(data, before), fields: n })
+            x.keep(good, fields)
+        }
+        if x.rows > 0 { each(x) }
+        rows += x.rows
+        if odd.is_some() { return Done { next: at, rows, odd } }
+        at = x.next
+        if x.cut { break }
+    }
+    Done { next: at, rows }
+}

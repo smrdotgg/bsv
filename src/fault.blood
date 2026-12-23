@@ -1,0 +1,48 @@
+/// Why a run ends early, and what it says when it does.
+namespace bsv.fault
+
+pub enum Fault {
+    /// Something is wrong. Goes to standard error, and the exit code is 1.
+    Bad { text: std.bytes.Bytes }
+    /// Help or the version, which is all that was asked for.
+    Show { text: std.bytes.Bytes }
+    /// Nobody reads the output anymore.
+    Done
+}
+
+pub fn bad(text: str) -> Fault { .Bad { text: std.bytes.Bytes.from_vec(std.bytes.of_str(text)) } }
+
+/// The system refused something. A closed pipe isn't trouble.
+pub fn os(e: std.os.Errno) -> Fault {
+    if e.code == std.os.EPIPE { return .Done }
+    bad(reason(e))
+}
+
+/// The words Rust programs use.
+pub fn reason(e: std.os.Errno) -> str { "${e.message()} (os error ${e.code})" }
+
+/// Bytes as text, whatever they are.
+pub fn text_of(b: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(b)
+    out.into_str_lossy()
+}
+
+/// Says what there is to say and gives the exit code.
+pub fn Fault.end(f: Fault) -> u8 needs { std.os.Libc } {
+    match f {
+        .Bad { text } => {
+            let line = text.clone()
+            line.push_byte('\n')
+            std.os.write_stderr(line.view_of())
+            1
+        }
+        .Show { text } => {
+            let line = text.clone()
+            line.push_byte('\n')
+            let _ = try { std.os.write_raw_all(1, line.view_of())? }
+            0
+        }
+        .Done => 0
+    }
+}

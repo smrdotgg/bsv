@@ -1,0 +1,179 @@
+/// A hash table of byte strings, each with a number of its own and a count.
+///
+/// Up to 16 bytes are kept in the table itself, so looking one up is a few integer comparisons.
+/// Longer ones are kept in one place next to each other.
+namespace bsv.keys
+
+@derive(Copy)
+priv struct Slot {
+    /// The first bytes, or the hash of a long key.
+    a: u64
+    /// The bytes after those, or where a long key is.
+    b: u64
+    len: u32
+    /// The key's number plus one, or 0 for an empty slot.
+    id: u32
+}
+
+pub struct Keys {
+    priv slots: buf<Slot>
+    priv mask: u64
+    /// For each key, by number: where it is among the slots' words.
+    priv order: Vec<Entry>
+    priv long: std.bytes.Bytes
+}
+
+/// A key as it is stored.
+@derive(Copy)
+priv struct Entry { a: u64, b: u64, len: u32 }
+
+const FIRST: u64 = 1 << 8
+
+pub fn Keys.new() -> Keys {
+    Keys { slots: std.buf.filled<Slot>(FIRST, Slot { a: 0, b: 0, len: 0, id: 0 }), mask: FIRST - 1, order: [], long: std.bytes.Bytes.new() }
+}
+
+/// How many there are.
+@inline
+pub fn Keys.len(k: Keys) -> u64 { k.order.len() }
+
+pub fn Keys.clear(mut k: Keys) {
+    if k.order.is_empty() { return }
+    k.slots.fill(Slot { a: 0, b: 0, len: 0, id: 0 })
+    k.order.clear()
+    k.long.clear()
+}
+
+@inline(always)
+priv fn mix(a: u64, b: u64) -> u64 {
+    let w = a.mul_wide(b)
+    w.hi ^ w.lo
+}
+
+@inline(always)
+priv fn hash(a: u64, b: u64, len: u64) -> u64 { mix(a ^ 0x2d35_8dcc_aa6c_78a5, b ^ 0x8bb8_4b93_962e_acc9 ^ len) }
+
+/// The first eight bytes of `d[from..from + len]`, and the next eight, with zeros for what is past
+/// the end.
+@inline(always)
+pub fn words(d: [u8], from: u64, len: u64) -> (u64, u64) {
+    if from + 16 > d.len() { return slow_words(d, from, len) }
+    if len >= 8 {
+        let rest = len - 8
+        let b = if rest == 0 { 0 } else { std.bytes.load_u64_le(d, from + 8) & (bsv.scan.ALL >> (64 - rest * 8)) }
+        return (std.bytes.load_u64_le(d, from), b)
+    }
+    if len == 0 { return (0, 0) }
+    (std.bytes.load_u64_le(d, from) & (bsv.scan.ALL >> (64 - len * 8)), 0)
+}
+
+@inline(never)
+priv fn slow_words(d: [u8], from: u64, len: u64) -> (u64, u64) {
+    let a: u64 = 0
+    let b: u64 = 0
+    for i in 0..len {
+        let c = d[from + i].to_u64()
+        if i < 8 { a |= c << (i * 8) } else { b |= c << (i * 8 - 64) }
+    }
+    (a, b)
+}
+
+/// The number of a key, which is added if it is new. Numbers count up from 0.
+@inline
+pub fn Keys.id(mut k: Keys, d: [u8], from: u64, len: u64) -> u64 {
+    if len > 16 { return k.long_id(d[from..from + len]) }
+    let (a, b) = words(d, from, len)
+    let n = len.to_u32()
+    let i = hash(a, b, len) & k.mask
+    loop {
+        let s = k.slots[i]
+        if s.a == a && s.b == b && s.len == n && s.id != 0 { return s.id.to_u64() - 1 }
+        if s.id == 0 { return k.add(i, a, b, n) }
+        i = (i + 1) & k.mask
+    }
+}
+
+@inline(never)
+priv fn Keys.long_id(mut k: Keys, key: [u8]) -> u64 {
+    let a = std.hash.wyhash(key, 0)
+    let n = key.len().to_u32()
+    let i = hash(a, 0, key.len()) & k.mask
+    loop {
+        let s = k.slots[i]
+        if s.id == 0 {
+            let at = k.long.len()
+            k.long.push_bytes(key)
+            return k.add(i, a, at, n)
+        }
+        if s.a == a && s.len == n && std.bytes.eq(k.long.view_range(s.b, s.b + key.len()), key) { return s.id.to_u64() - 1 }
+        i = (i + 1) & k.mask
+    }
+}
+
+/// The number of a key, or none if it isn't there.
+@inline
+pub fn Keys.find(k: Keys, d: [u8], from: u64, len: u64) -> Option<u64> {
+    let long = len > 16
+    let (a, b) = if long { (std.hash.wyhash(d[from..from + len], 0), 0u64) } else { words(d, from, len) }
+    let n = len.to_u32()
+    let i = hash(a, b, len) & k.mask
+    loop {
+        let s = k.slots[i]
+        if s.id == 0 { return .None }
+        if s.a == a && s.len == n && (if long { std.bytes.eq(k.long.view_range(s.b, s.b + len), d[from..from + len]) } else { s.b == b }) { return .Some(s.id.to_u64() - 1) }
+        i = (i + 1) & k.mask
+    }
+}
+
+@inline(never)
+priv fn Keys.add(mut k: Keys, at: u64, a: u64, b: u64, len: u32) -> u64 {
+    let id = k.order.len()
+    k.order.push(Entry { a, b, len })
+    k.slots[at] = Slot { a, b, len, id: (id + 1).to_u32() }
+    if (id + 1) * 2 > k.mask { k.grow() }
+    id
+}
+
+priv fn Keys.grow(mut k: Keys) {
+    let n = (k.mask + 1) * 4
+    k.slots = std.buf.filled<Slot>(n, Slot { a: 0, b: 0, len: 0, id: 0 })
+    k.mask = n - 1
+    for id in 0..k.order.len() {
+        let e = k.order[id]
+        let i = hash(e.a, if e.len > 16 { 0 } else { e.b }, e.len.to_u64()) & k.mask
+        while k.slots[i].id != 0 { i = (i + 1) & k.mask }
+        k.slots[i] = Slot { a: e.a, b: e.b, len: e.len, id: (id + 1).to_u32() }
+    }
+}
+
+/// Appends the key with a number.
+pub fn Keys.push_to(k: Keys, id: u64, mut out: std.bytes.Bytes) {
+    let e = k.order[id]
+    let n = e.len.to_u64()
+    if n > 16 {
+        out.push_bytes(k.long.view_range(e.b, e.b + n))
+        return
+    }
+    let at = out.len()
+    out.push_u64_le(e.a)
+    out.push_u64_le(e.b)
+    out.truncate(at + n)
+}
+
+/// Which of two keys comes first, going by their bytes.
+pub fn Keys.compare(k: Keys, x: u64, y: u64) -> std.Ordering {
+    let a = k.order[x]
+    let b = k.order[y]
+    if a.len <= 16 && b.len <= 16 {
+        let (p, q) = (a.a.swap_bytes(), b.a.swap_bytes())
+        if p != q { return p.cmp(q) }
+        let (r, s) = (a.b.swap_bytes(), b.b.swap_bytes())
+        if r != s { return r.cmp(s) }
+        return a.len.cmp(b.len)
+    }
+    let one = std.bytes.Bytes.new()
+    let other = std.bytes.Bytes.new()
+    k.push_to(x, mut one)
+    k.push_to(y, mut other)
+    std.bytes.cmp(one.view_of(), other.view_of())
+}

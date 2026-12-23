@@ -1,0 +1,297 @@
+/// Inputs. A file is mapped, and anything else read a block at a time.
+namespace bsv.text
+
+/// Which file to read and how it is written.
+pub struct Source {
+    /// None is standard input.
+    pub path: Option<std.bytes.Bytes>
+    pub d: bsv.scan.Dialect
+}
+
+/// The input an argument names, with the delimiter that goes with it.
+pub fn Source.new(path: Option<std.bytes.Bytes>, delim: Option<u8>) -> Source {
+    let d = bsv.scan.Dialect {}
+    let file: Option<std.bytes.Bytes> = .None
+    if path is .Some(p) && !std.bytes.eq(p.view_of(), "-") {
+        if is_tsv(p.view_of()) { d.delim = '\t' }
+        file = .Some(p.clone())
+    }
+    d.delim = delim ?? d.delim
+    Source { path: file, d }
+}
+
+/// Whether the file's name ends in `.tsv` and isn't just that.
+priv fn is_tsv(p: [u8]) -> bool {
+    let end = p.len()
+    while end > 1 && p[end - 1] == '/' { end -= 1 }
+    let from = match std.bytes.rfind_byte(p[0..end], '/') {
+        .Some(i) => i + 1
+        .None => 0
+    }
+    end - from > 4 && std.bytes.ends_with(p[0..end], ".tsv")
+}
+
+/// Something that can only be read once.
+priv struct Stream {
+    raw: i32
+    /// What was read but not handed out. It starts right after the end of a record.
+    held: std.bytes.Bytes
+    /// How far into the stream that is.
+    base: u64
+    blocks: u64
+    ended: bool
+}
+
+/// An open input.
+pub linear struct Text {
+    pub d: bsv.scan.Dialect
+    priv map: std.ReadMap
+    /// Whether all of it is in memory.
+    pub whole: bool
+    /// Where in the map the text starts.
+    pub start: u64
+    priv origin: u64
+    priv stream: std.sync.Mutex<Stream>
+    /// The device and inode.
+    priv id: (i64, u64)
+}
+
+/// The first record.
+pub struct Head {
+    pub fields: Vec<std.bytes.Bytes>
+    /// Where the one after it starts.
+    pub next: u64
+}
+
+const S_IFMT: u16 = 0o170000
+const S_IFREG: u16 = 0o100000
+
+/// Bytes to hand out at a time.
+pub const BLOCK: u64 = 1 << 20
+
+priv fn is_regular(s: std.sys.CStat) -> bool { std.sys.stat_mode(s) & S_IFMT == S_IFREG }
+
+pub fn identity(s: std.sys.CStat) -> (i64, u64) { (s.words[0], std.sys.stat_ino(s)) }
+
+/// Opens an input. A file that isn't there is named if `naming`.
+pub fn Source.open(s: Source, naming: bool) -> Text needs { std.os.Libc } fails { bsv.fault.Fault } {
+    let raw = 0i32
+    if s.path is .Some(p) {
+        match try { std.os.open_bytes(p.view_of(), std.os.O_RDONLY, 0)? } {
+            .Ok(fd) => raw = std.os.into_raw(move fd)
+            .Err(e) => {
+                let why = bsv.fault.reason(e)
+                return fail bsv.fault.bad(if naming { "failed to open ${bsv.fault.text_of(p.view_of())}: $why" } else { why })
+            }
+        }
+    }
+    let fd = std.os.from_raw(raw)
+    let map = std.ReadMap.empty()
+    let whole = false
+    let start: u64 = 0
+    let id = (0i64, 0u64)
+    if try { fd.fstat()? } is .Ok(st) && is_regular(st) {
+        id = identity(st)
+        let size = std.num.max(std.sys.stat_size(st), 0).to_u64()
+        let at = match try { fd.lseek(0, std.os.SEEK_CUR)? } {
+            .Ok(n) => n
+            .Err(_) => 0
+        }
+        // Some files have more in them than they say.
+        if size > at {
+            if try { std.os.mmap_ro_fd(fd.borrow(), size)? } is .Ok(m) {
+                let _ = try { std.ReadMap.close(move map)? }
+                map = move m
+                whole = true
+                start = at
+                let _ = try { fd.lseek(size.to_i64(), std.os.SEEK_SET)? }
+            }
+        }
+    }
+    let _ = std.os.into_raw(move fd)
+    if whole && raw > 2 { std.os.close_quiet(std.os.from_raw(raw)) }
+    let t = Text { d: s.d, map: move map, whole, start, origin: start, stream: std.sync.Mutex.new(Stream { raw, held: std.bytes.Bytes.new(), base: 0, blocks: 0, ended: whole }), id }
+    if whole { t.start = after_mark(t.map.view_of(), start) }
+    t
+}
+
+/// Skips a byte order mark.
+priv fn after_mark(data: [u8], at: u64) -> u64 {
+    if at + 3 <= data.len() && data[at] == 0xEF && data[at + 1] == 0xBB && data[at + 2] == 0xBF { at + 3 } else { at }
+}
+
+pub fn Text.close(move t: Text) needs { std.os.Libc } {
+    let Text { d: _, map, whole: _, start: _, origin: _, stream, id: _ } = move t
+    let s = stream.into_inner()
+    if s.raw > 2 && !s.ended { std.os.close_quiet(std.os.from_raw(s.raw)) }
+    let _ = try { std.ReadMap.close(move map)? }
+}
+
+/// The text of an input that is in memory.
+pub fn Text.data(t: Text) -> [u8] { t.map.view_of() }
+
+/// Where the input starts in the map, with any byte order mark.
+pub fn Text.start_of_file(t: Text) -> u64 { t.origin }
+
+/// How much of a stream was read ahead.
+pub fn Text.held_size(t: Text) -> u64 { t.stream.with { mut s => if s.ended { s.held.len() } else { std.u64.MAX } } }
+
+/// Whether this is the file that something else is.
+pub fn Text.is(t: Text, id: (i64, u64)) -> bool { t.whole && t.id.0 == id.0 && t.id.1 == id.1 }
+
+/// Forgets the text, as if the file had been emptied before it was read.
+pub fn Text.forget(mut t: Text) {
+    let old = std.mem.replace(mut t.map, std.ReadMap.empty())
+    let _ = try { std.ReadMap.close(move old)? }
+    t.start = 0
+    t.origin = 0
+}
+
+/// Copies the text, so that it survives the file being emptied.
+pub fn Text.own(mut t: Text) {
+    let copy = std.bytes.Bytes.new()
+    copy.push_bytes(t.map.view_of())
+    let old = std.mem.replace(mut t.map, std.ReadMap.from_bytes(move copy))
+    let _ = try { std.ReadMap.close(move old)? }
+}
+
+/// Reads up to `most` bytes, waiting for the first.
+priv fn Stream.read(mut s: Stream, mut into: std.bytes.Bytes, most: u64) needs { std.os.Libc } fails { bsv.fault.Fault } {
+    let fd = std.os.from_raw(s.raw)
+    let got: std.Result<u64, std.os.Errno> = .Ok(0)
+    loop {
+        got = try { into.read_from_fd_upto(fd, most)? }
+        if got is .Err(e) && e.code == std.os.EINTR { continue }
+        break
+    }
+    let _ = std.os.into_raw(move fd)
+    match got {
+        .Ok(n) => if n == 0 {
+            s.ended = true
+            if s.raw > 2 { std.os.close_quiet(std.os.from_raw(s.raw)) }
+        }
+        .Err(e) => return fail bsv.fault.os(e)
+    }
+}
+
+/// Reads all there is, for whoever needs it at once.
+pub fn Text.load(mut t: Text) needs { std.os.Libc } fails { bsv.fault.Fault } {
+    if t.whole { return }
+    let all = t.stream.with_try { mut s =>
+        let b = std.mem.take(mut s.held)
+        while !s.ended { s.read(mut b, std.num.max(b.len(), BLOCK))? }
+        b
+    }
+    let old = std.mem.replace(mut t.map, std.ReadMap.from_bytes(move all))
+    let _ = try { std.ReadMap.close(move old)? }
+    t.whole = true
+    t.start = after_mark(t.map.view_of(), 0)
+}
+
+/// Reads the first record, or none if there are no records.
+pub fn Text.head(mut t: Text, mut x: bsv.scan.Index) -> Option<Head> needs { std.os.Libc } fails { bsv.fault.Fault } {
+    if t.whole {
+        let data: [u8] = t.map.view_of()
+        return head_of(t.d, data, bsv.scan.skip_newlines(data, t.start), true, mut x)
+    }
+    let d = t.d
+    let start: u64 = 0
+    let head = t.stream.with_try { mut s =>
+        let found: Option<Head> = .None
+        loop {
+            if !s.ended { 
+                let b = std.mem.take(mut s.held)
+                s.read(mut b, std.num.max(b.len(), 1 << 16))?
+                s.held = b
+            }
+            let data: [u8] = s.held.view_of()
+            // The mark could still be on its way.
+            if data.len() < 3 && !s.ended { continue }
+            start = after_mark(data, 0)
+            let from = bsv.scan.skip_newlines(data, start)
+            found = head_of(d, data, from, s.ended, mut x)
+            if found.is_some() || s.ended { break }
+        }
+        found
+    }
+    t.start = start
+    head
+}
+
+/// The fields of the record at or after `at`, which is as far as [[Text.head]] can have read.
+pub fn Text.record_at(t: Text, at: u64, mut x: bsv.scan.Index) -> Option<Vec<std.bytes.Bytes>> needs { std.os.Libc } fails { bsv.fault.Fault } {
+    let d = t.d
+    if t.whole {
+        let h = head_of(d, t.data(), bsv.scan.skip_newlines(t.data(), at), true, mut x)
+        return if h is .Some(r) { .Some(r.fields.clone()) } else { .None }
+    }
+    t.stream.with_try { mut s =>
+        loop {
+            let h = head_of(d, s.held.view_of(), bsv.scan.skip_newlines(s.held.view_of(), at), s.ended, mut x)
+            if h is .Some(r) { return .Some(r.fields.clone()) }
+            if s.ended { return .None }
+            let b = std.mem.take(mut s.held)
+            s.read(mut b, BLOCK)?
+            s.held = b
+        }
+    }
+}
+
+priv fn head_of(d: bsv.scan.Dialect, data: [u8], from: u64, last: bool, mut x: bsv.scan.Index) -> Option<Head> {
+    if from >= data.len() { return .None }
+    x.fill(d, data, from, from + 1, last)
+    if x.rows == 0 { return .None }
+    let fields: Vec<std.bytes.Bytes> = []
+    let at = from
+    for i in 0..x.len {
+        let end = x.base + x.ends[i].to_u64()
+        let b = std.bytes.Bytes.new()
+        bsv.field.push_plain(d, data[at..end], mut b)
+        fields.push(b)
+        at = end + 1
+    }
+    .Some(Head { fields, next: x.next })
+}
+
+/// A run of whole records in a worker's buffer.
+@derive(Copy)
+pub struct Block {
+    pub number: u64
+    /// How far into the stream the buffer starts.
+    pub base: u64
+    /// The records are in `from..to`.
+    pub from: u64
+    pub to: u64
+}
+
+/// Reads the next block into `b`, or gives none at the end. The first one starts at `from`.
+pub fn Text.next_block(t: Text, from: u64, mut b: std.bytes.Bytes) -> Option<Block> needs { std.os.Libc } fails { bsv.fault.Fault } {
+    let d = t.d
+    t.stream.with_try { mut s =>
+        b.clear()
+        b.push_bytes(s.held.view_of())
+        s.held.clear()
+        let start = if s.blocks == 0 { from } else { 0 }
+        let c = bsv.scan.Carry.at(.Record)
+        let at = start
+        let end: u64 = 0
+        let want = BLOCK
+        loop {
+            while !s.ended && b.len() < want { s.read(mut b, want - b.len())? }
+            let data: [u8] = b.view_of()
+            if s.ended {
+                end = data.len()
+                break
+            }
+            end = bsv.scan.last_end(d, data, mut at, mut c)
+            if end > start { break }
+            want += BLOCK
+        }
+        s.held.push_bytes(b.view_range(end, b.len()))
+        let base = s.base
+        s.base += end
+        if end == start && s.ended { return .None }
+        s.blocks += 1
+        .Some(Block { number: s.blocks - 1, base, from: start, to: end })
+    }
+}

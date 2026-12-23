@@ -1,0 +1,79 @@
+/// What commands have in common.
+namespace bsv.run
+
+/// Whether the first record is data.
+pub fn no_headers(a: bsv.args.Args) -> bool needs { std.sys.Env } { a.has("--no-headers") != toggled() }
+
+/// Whether the environment turns around what counts as a header. That goes for commands that never
+/// look for one too, which then drop the first record.
+pub fn toggled() -> bool needs { std.sys.Env } { std.sys.Env.var("XSV_TOGGLE_HEADERS") is .Some(v) && v == "1" }
+
+/// Writes to an open file.
+pub fn write(out: i32, data: [u8]) needs { std.os.Libc } fails { bsv.fault.Fault } {
+    if try { std.os.write_raw_all(out, data)? } is .Err(e) { return fail bsv.fault.os(e) }
+}
+
+/// Writes one record.
+pub fn put(out: i32, s: bsv.field.Style, fields: Vec<std.bytes.Bytes>) needs { std.os.Libc } fails { bsv.fault.Fault } {
+    let b = std.bytes.Bytes.new()
+    s.push_record(fields, mut b)
+    write(out, b.view_of())?
+}
+
+/// Creates a file to write to, or gives standard output for no name.
+pub fn create(path: Option<std.bytes.Bytes>) -> i32 needs { std.os.Libc } fails { bsv.fault.Fault } {
+    let .Some(p) = path else { return 1 }
+    if std.bytes.eq(p.view_of(), "-") { return 1 }
+    match try { std.os.open_bytes(p.view_of(), std.os.O_WRONLY | std.os.O_CREAT | std.os.O_TRUNC, 0o666)? } {
+        .Ok(fd) => std.os.into_raw(move fd)
+        .Err(e) => return fail bsv.fault.os(e)
+    }
+}
+
+/// Opens the output of a command that has opened its input but hasn't read it. If they are the same
+/// file, there is nothing left to read.
+pub fn output(a: bsv.args.Args, mut t: bsv.text.Text) -> i32 needs { std.os.Libc } fails { bsv.fault.Fault } {
+    let path = a.value("--output")
+    if path is .Some(p) && try { std.os.stat_bytes(p.view_of())? } is .Ok(st) && t.is(bsv.text.identity(st)) { t.forget() }
+    create(path)?
+}
+
+/// The inputs of a command that takes several.
+pub fn sources(a: bsv.args.Args) -> Vec<bsv.text.Source> fails { bsv.fault.Fault } {
+    let delim = a.char("--delimiter")?
+    let names = a.many("<input>")
+    if names.is_empty() { names.push(std.bytes.Bytes.from_vec(['-'])) }
+    let out: Vec<bsv.text.Source> = []
+    let streams: u64 = 0
+    for n in names {
+        let s = bsv.text.Source.new(.Some(n.clone()), delim)
+        if s.path.is_none() { streams += 1 }
+        out.push(s)
+    }
+    if streams > 1 { return fail bsv.fault.bad("At most one <stdin> input is allowed.") }
+    out
+}
+
+/// What comes before the last part of a path.
+pub fn parent(path: [u8]) -> [u8] from { path } {
+    let end = path.len()
+    while end > 0 && path[end - 1] == '/' { end -= 1 }
+    while end > 0 && path[end - 1] != '/' { end -= 1 }
+    while end > 1 && path[end - 1] == '/' { end -= 1 }
+    path[0..end]
+}
+
+/// Creates a directory and those it is in.
+pub fn make_dirs(path: [u8]) needs { std.os.Libc } fails { bsv.fault.Fault } {
+    if path.is_empty() { return }
+    let first = try { std.os.mkdir_bytes(path, 0o777)? }
+    let .Err(e) = first else { return }
+    if is_dir(path) { return }
+    if e.code != std.os.ENOENT { return fail bsv.fault.os(e) }
+    make_dirs(parent(path))?
+    if try { std.os.mkdir_bytes(path, 0o777)? } is .Err(again) && !is_dir(path) { return fail bsv.fault.os(again) }
+}
+
+priv fn is_dir(path: [u8]) -> bool needs { std.os.Libc } {
+    (try { std.os.stat_bytes(path)? }) is .Ok(st) && std.sys.stat_mode(st) & 0o170000 == 0o040000
+}

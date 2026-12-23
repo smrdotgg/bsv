@@ -1,0 +1,33 @@
+/// `count`: how many records there are.
+namespace bsv.count
+
+struct Count { d: bsv.scan.Dialect, fields: u64 }
+
+impl bsv.flow.Job<bsv.scan.Index> for Count {
+    fn state(j: Count) -> bsv.scan.Index { bsv.scan.Index.new() }
+    fn work(j: Count, mut s: bsv.scan.Index, data: [u8], c: bsv.flow.Chunk, mut p: bsv.flow.Part) -> bsv.flow.Done {
+        bsv.flow.windows(j.d, j.fields, data, c, mut s) { _ => () }
+    }
+    fn keep(j: Count, mut p: bsv.flow.Part) {}
+}
+
+/// Counts the records of a plan, which all have to have the right number of fields.
+pub fn check(t: bsv.text.Text, p: bsv.flow.Plan) -> u64 needs { std.os.Libc, std.tasks.Tasks } fails { bsv.fault.Fault } {
+    let done: bsv.flow.Outcome<bsv.scan.Index> = bsv.flow.run(t, p, Count { d: t.d, fields: p.fields })?
+    done.rows
+}
+
+pub fn run(a: bsv.args.Args) needs { std.os.Libc, std.tasks.Tasks, std.sys.Env } fails { bsv.fault.Fault } {
+    let src = bsv.text.Source.new(a.word("<input>"), a.char("--delimiter")?)
+    let bare = bsv.run.no_headers(a)
+    if bsv.index.find(src)? is .Some(marks) {
+        bsv.run.write(1, "${marks.count(bare)}\n")?
+        return
+    }
+    let t = src.open(true)?
+    defer t.close()
+    let x = bsv.scan.Index.new()
+    let n: u64 = 0
+    if t.head(mut x)? is .Some(h) { n = check(t, bsv.flow.Plan.new(t, h, bare))? }
+    bsv.run.write(1, "$n\n")?
+}

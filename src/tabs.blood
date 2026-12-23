@@ -1,0 +1,82 @@
+/// Lining up text at tabs, the way Go's `tabwriter` and the Rust crate of that name do it.
+namespace bsv.tabs
+
+@derive(Copy)
+priv struct Cell { from: u64, to: u64, width: u64, room: u64 }
+
+/// Text whose columns aren't known yet. Every cell but the last of a line ends in a tab, and is made
+/// as wide as the widest of its neighbors above and below.
+pub struct Tabs {
+    priv text: std.bytes.Bytes
+    priv cells: Vec<Cell>
+    /// The first cell of each line.
+    priv lines: Vec<u64>
+    /// Where the last cell starts, which hasn't ended.
+    priv open: u64
+    least: u64
+    gap: u64
+}
+
+pub fn Tabs.new(least: u64, gap: u64) -> Tabs {
+    Tabs { text: std.bytes.Bytes.new(), cells: [], lines: [0], open: 0, least, gap }
+}
+
+/// Adds text. Whatever can be lined up already goes to `out`.
+pub fn Tabs.push(mut t: Tabs, d: [u8], mut out: std.bytes.Bytes) {
+    let from: u64 = 0
+    for i in 0..d.len() {
+        let c = d[i]
+        if c != '\t' && c != '\n' { continue }
+        t.text.push_bytes(d[from..i])
+        t.end_cell()
+        from = i + 1
+        if c == '\n' {
+            let count = t.cells.len() - t.lines[t.lines.len() - 1]
+            t.lines.push(t.cells.len())
+            // A line without tabs ends all columns.
+            if count == 1 { t.flush(mut out) }
+        }
+    }
+    t.text.push_bytes(d[from..])
+}
+
+priv fn Tabs.end_cell(mut t: Tabs) {
+    let to = t.text.len()
+    t.cells.push(Cell { from: t.open, to, width: bsv.width.of(t.text.view_range(t.open, to)), room: 0 })
+    t.open = to
+}
+
+priv fn Tabs.line_end(t: Tabs, i: u64) -> u64 { if i + 1 < t.lines.len() { t.lines[i + 1] } else { t.cells.len() } }
+
+/// Lines up all that is there and starts over.
+pub fn Tabs.flush(mut t: Tabs, mut out: std.bytes.Bytes) {
+    if t.text.len() > t.open { t.end_cell() }
+    let n = t.lines.len()
+    for i in 0..n {
+        let first = t.lines[i]
+        let count = t.line_end(i) - first
+        for k in 0..std.num.max(count, 1) - 1 {
+            if t.cells[first + k].room != 0 { continue }
+            let width = t.least
+            let j = i
+            while j < n && t.lines[j] + k + 1 < t.line_end(j) {
+                width = std.num.max(width, t.cells[t.lines[j] + k].width)
+                j += 1
+            }
+            for l in i..j { t.cells[t.lines[l] + k].room = width + 1 }
+        }
+    }
+    for i in 0..n {
+        if i > 0 { out.push_byte('\n') }
+        for k in t.lines[i]..t.line_end(i) {
+            let c = t.cells[k]
+            out.push_bytes(t.text.view_range(c.from, c.to))
+            if c.room != 0 { for _ in 0..t.gap + c.room - 1 - c.width { out.push_byte(' ') } }
+        }
+    }
+    t.text.clear()
+    t.cells.clear()
+    t.lines.clear()
+    t.lines.push(0)
+    t.open = 0
+}

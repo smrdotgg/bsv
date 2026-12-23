@@ -1,0 +1,10 @@
+*.profdata
+*.profraw
+.blood/
+.toolchain/
+/bench/data/
+/bench/out/
+/bsv
+/build/
+/rivals/
+__pycache__/

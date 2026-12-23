@@ -1,0 +1,236 @@
+/// `split` and `partition`, which write the records to many files.
+namespace bsv.files
+
+/// What the names of the files look like.
+struct Names { dir: std.bytes.Bytes, before: std.bytes.Bytes, after: std.bytes.Bytes }
+
+priv fn names(a: bsv.args.Args) -> Names fails { bsv.fault.Fault } {
+    let whole = a.value("--filename") ?? std.bytes.Bytes.new()
+    let b: [u8] = whole.view_of()
+    let at: Option<u64> = .None
+    let n: u64 = 0
+    let i: u64 = 0
+    while i + 1 < b.len() {
+        if b[i] == '{' && b[i + 1] == '}' {
+            at = .Some(i)
+            n += 1
+            i += 1
+        }
+        i += 1
+    }
+    let .Some(cut) = at else { return fail bsv.fault.bad("The --filename argument must contain one '{}'.") }
+    if n > 1 { return fail bsv.fault.bad("The --filename argument must contain one '{}'.") }
+    Names { dir: a.word("<outdir>") ?? std.bytes.Bytes.new(), before: std.bytes.Bytes.from_vec(b[0..cut].to_vec()), after: std.bytes.Bytes.from_vec(b[cut + 2..].to_vec()) }
+}
+
+priv fn Names.path(n: Names, value: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let dir: [u8] = n.dir.view_of()
+    // A name that starts at the root isn't in the directory.
+    if n.before.is_empty() || n.before.byte(0) != '/' {
+        out.push_bytes(dir)
+        if !dir.is_empty() && dir[dir.len() - 1] != '/' { out.push_byte('/') }
+    }
+    out.push_bytes(n.before.view_of())
+    out.push_bytes(value)
+    out.push_bytes(n.after.view_of())
+    out
+}
+
+struct Split { c: bsv.rows.Recode, fields: u64, size: u64, names: Names, header: std.bytes.Bytes, seen: view std.sync.Mutex<u64> }
+
+impl bsv.flow.Job<bsv.scan.Index> for Split {
+    fn state(j: Split) -> bsv.scan.Index { bsv.scan.Index.new() }
+    fn work(j: Split, mut s: bsv.scan.Index, data: [u8], c: bsv.flow.Chunk, mut p: bsv.flow.Part) -> bsv.flow.Done {
+        bsv.flow.windows(j.c.d, j.fields, data, c, mut s) { x =>
+            bsv.rows.each(j.c.d, data, x, j.fields) { r =>
+                j.c.push_row(data, x, r, mut p.out)
+                p.words.push(p.out.len())
+            }
+        }
+    }
+    fn keep(j: Split, mut p: bsv.flow.Part) {
+        let rows = p.words.len()
+        let start = j.seen.with { mut n =>
+            n += rows
+            n - rows
+        }
+        let i: u64 = 0
+        let from: u64 = 0
+        while i < rows {
+            let n = start + i
+            let last = std.num.min(i + j.size - n % j.size, rows)
+            let to = p.words[last - 1]
+            // The first file is there already.
+            let fresh = n > 0 && n % j.size == 0
+            p.pieces.push(bsv.flow.Piece { path: j.names.path(std.bytes.of_str("${n - n % j.size}")), fresh, text: if fresh { j.header.clone() } else { std.bytes.Bytes.new() }, from, to, dirs: false })
+            from = to
+            i = last
+        }
+    }
+}
+
+pub fn split(a: bsv.args.Args) needs { std.os.Libc, std.tasks.Tasks, std.sys.Env } fails { bsv.fault.Fault } {
+    let size = a.number("--size")? ?? 500
+    let _ = a.number("--jobs")?
+    let how = names(a)?
+    let src = bsv.text.Source.new(a.word("<input>"), a.char("--delimiter")?)
+    if size == 0 { return fail bsv.fault.bad("--size must be greater than 0.") }
+    bsv.run.make_dirs(how.dir.view_of())?
+    let bare = bsv.run.no_headers(a)
+    let marks = bsv.index.find(src)?
+    if marks is .Some(m) && m.count(bare) == 0 { return }
+    let t = src.open(true)?
+    defer t.close()
+    let x = bsv.scan.Index.new()
+    let h = t.head(mut x)? ?? bsv.text.Head { fields: [], next: 0 }
+    let s = bsv.field.Style {}
+    let header = std.bytes.Bytes.new()
+    if !bare { s.push_record(h.fields, mut header) }
+    let first = bsv.run.create(.Some(how.path(['0'])))?
+    bsv.run.write(first, header.view_of())?
+    if first > 2 { std.os.close_quiet(std.os.from_raw(first)) }
+    if h.fields.is_empty() { return }
+    let p = bsv.flow.Plan { out: -1, ..bsv.flow.Plan.new(t, h, bare) }
+    let seen = std.sync.Mutex.new(0u64)
+    let done = try { let _: bsv.flow.Outcome<bsv.scan.Index> = bsv.flow.run(t, p, Split { c: bsv.rows.Recode.new(t.d, s), fields: p.fields, size, names: how, header, seen })? }
+    let _ = seen.into_inner()
+    done?
+}
+
+/// Records by the value they have in one column. Each worker puts those with the same value in its
+/// chunk together, and then they wait in memory, so that files are only opened for a good reason.
+struct Partition {
+    c: bsv.rows.Recode
+    fields: u64
+    column: u64
+    /// How many bytes of the value matter.
+    most: u64
+    wait: view std.sync.Mutex<Waiting>
+}
+
+struct Waiting {
+    names: Names
+    header: std.bytes.Bytes
+    keys: bsv.keys.Keys
+    /// For each key, by number: its file and what has to go there.
+    files: Vec<std.bytes.Bytes>
+    texts: Vec<std.bytes.Bytes>
+    fresh: Vec<bool>
+    held: u64
+    used: std.Set<str>
+    counter: u64
+}
+
+struct State { x: bsv.scan.Index, room: std.bytes.Bytes, keys: bsv.keys.Keys, texts: Vec<std.bytes.Bytes> }
+
+/// How much text may wait.
+const HOLD: u64 = 1 << 28
+
+impl bsv.flow.Job<State> for Partition {
+    fn state(j: Partition) -> State { State { x: bsv.scan.Index.new(), room: std.bytes.Bytes.new(), keys: bsv.keys.Keys.new(), texts: [] } }
+    fn work(j: Partition, mut s: State, data: [u8], c: bsv.flow.Chunk, mut p: bsv.flow.Part) -> bsv.flow.Done {
+        s.keys.clear()
+        let done = bsv.flow.windows(j.c.d, j.fields, data, c, mut s.x) { x =>
+            bsv.rows.each(j.c.d, data, x, j.fields) { r =>
+                let (a, b) = r.span(x, j.column)
+                let value = bsv.field.text(j.c.d, data[a..b], mut s.room)
+                let id = s.keys.id(value, 0, std.num.min(value.len(), j.most))
+                if id == s.texts.len() { s.texts.push(std.bytes.Bytes.new()) }
+                j.c.push_row(data, x, r, mut s.texts[id])
+            }
+        }
+        for id in 0..s.keys.len() {
+            let from = p.out.len()
+            s.keys.push_to(id, mut p.out)
+            let to = p.out.len()
+            p.out.push_bytes(s.texts[id].view_of())
+            s.texts[id].clear()
+            p.words.push(from)
+            p.words.push(to)
+            p.words.push(p.out.len())
+        }
+        done
+    }
+    fn keep(j: Partition, mut p: bsv.flow.Part) {
+        let out = std.mem.take(mut p.out)
+        let words = std.mem.take(mut p.words)
+        p.pieces = j.wait.with { mut w =>
+            for i in 0..words.len() / 3 { w.take(out.view_range(words[i * 3], words[i * 3 + 1]), out.view_range(words[i * 3 + 1], words[i * 3 + 2])) }
+            if w.held > HOLD { w.all() } else { [] }
+        }
+    }
+}
+
+/// Adds text for the file of a value.
+priv fn Waiting.take(mut w: Waiting, value: [u8], text: [u8]) {
+    let id = w.keys.id(value, 0, value.len())
+    if id == w.files.len() {
+        let name = w.name_for(value)
+        w.files.push(w.names.path(std.bytes.of_str(name)))
+        w.texts.push(w.header.clone())
+        w.fresh.push(true)
+    }
+    w.texts[id].push_bytes(text)
+    w.held += text.len()
+}
+
+/// Everything that waits.
+priv fn Waiting.all(mut w: Waiting) -> Vec<bsv.flow.Piece> {
+    let out: Vec<bsv.flow.Piece> = []
+    for i in 0..w.files.len() {
+        if w.texts[i].is_empty() { continue }
+        out.push(bsv.flow.Piece { path: w.files[i].clone(), fresh: w.fresh[i], text: std.mem.take(mut w.texts[i]), from: 0, to: 0, dirs: true })
+        w.fresh[i] = false
+    }
+    w.held = 0
+    out
+}
+
+/// A name for a value that is safe and that no other value has.
+priv fn Waiting.name_for(mut w: Waiting, value: [u8]) -> str {
+    let text = bsv.fault.text_of(value)
+    let safe = std.bytes.Bytes.new()
+    let b = std.bytes.of_str(text)
+    let i: u64 = 0
+    while i < b.len() {
+        let (c, n) = bsv.width.decode(b, i)
+        if regex.is_word_scalar(c) { safe.push_bytes(b[i..i + n]) }
+        i += n
+    }
+    if safe.is_empty() { safe.push_str("empty") }
+    let base = bsv.fault.text_of(safe.view_of())
+    let name = base.clone()
+    while w.used.contains(name) {
+        name = "${base}_${w.counter}"
+        w.counter += 1
+    }
+    w.used.insert(name.clone())
+    name
+}
+
+pub fn partition(a: bsv.args.Args) needs { std.os.Libc, std.tasks.Tasks, std.sys.Env } fails { bsv.fault.Fault } {
+    let columns = bsv.columns.parse((a.word("<column>") ?? std.bytes.Bytes.new()).view_of())?
+    let how = names(a)?
+    let most = a.number("--prefix-length")? ?? std.u64.MAX
+    let src = bsv.text.Source.new(a.word("<input>"), a.char("--delimiter")?)
+    bsv.run.make_dirs(how.dir.view_of())?
+    let bare = bsv.run.no_headers(a)
+    let t = src.open(true)?
+    defer t.close()
+    let x = bsv.scan.Index.new()
+    let h = t.head(mut x)? ?? bsv.text.Head { fields: [], next: 0 }
+    let chosen = columns.of(h.fields, !bare)?
+    if chosen.len() != 1 { return fail bsv.fault.bad("can only partition on one column") }
+    let s = bsv.field.Style {}
+    let header = std.bytes.Bytes.new()
+    if !bare { s.push_record(h.fields, mut header) }
+    let p = bsv.flow.Plan { out: -1, ..bsv.flow.Plan.new(t, h, bare) }
+    let wait = std.sync.Mutex.new(Waiting { names: how, header, keys: bsv.keys.Keys.new(), files: [], texts: [], fresh: [], held: 0, used: std.Set.new<str>(), counter: 1 })
+    let done = try { let _: bsv.flow.Outcome<State> = bsv.flow.run(t, p, Partition { c: bsv.rows.Recode.new(t.d, s), fields: p.fields, column: chosen[0], most, wait })? }
+    let rest = bsv.flow.Part.new()
+    let left = wait.into_inner()
+    rest.pieces = left.all()
+    rest.deliver()?
+    done?
+}

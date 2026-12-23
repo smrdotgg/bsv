@@ -1,0 +1,77 @@
+/// `bsv`, which does what `xsv` does.
+namespace bsv
+
+const VERSION: str = "0.1.0"
+/// The version of xsv whose behavior this copies.
+const TWIN: str = "0.13.0"
+
+priv fn arguments() -> Vec<std.bytes.Bytes> needs { std.sys.Env } {
+    let out: Vec<std.bytes.Bytes> = []
+    let i: u64 = 0
+    while std.sys.Env.arg_bytes(i) is .Some(a) {
+        out.push(a)
+        i += 1
+    }
+    out
+}
+
+/// What messages call this program. It passes for xsv if that is what it was started as.
+priv fn program_name() -> str needs { std.sys.Env } {
+    let path = std.sys.Env.arg0_bytes() ?? std.bytes.Bytes.new()
+    let b: [u8] = path.view_of()
+    let from = match std.bytes.rfind_byte(b, '/') {
+        .Some(i) => i + 1
+        .None => 0
+    }
+    if std.bytes.eq(b[from..], "xsv") { "xsv" } else { "bsv" }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemEnv, std.os.Libc, std.tasks.PoolTasks, std.sys.Random.Live } {
+        match try { run(arguments(), program_name())? } {
+            .Ok(_) => 0
+            .Err(f) => f.end()
+        }
+    }
+}
+
+priv fn show(text: str) -> bsv.fault.Fault { .Show { text: std.bytes.Bytes.from_vec(std.bytes.of_str(text)) } }
+
+priv fn run(argv: Vec<std.bytes.Bytes>, program: str) needs { std.os.Libc, std.tasks.Tasks, std.sys.Env, std.sys.Random } fails { bsv.fault.Fault } {
+    let a = bsv.args.read(bsv.help.MAIN, argv, true, program)?
+    if a.has("--version") { return fail show(if program == "xsv" { TWIN } else { "$VERSION (works like xsv $TWIN)" }) }
+    if a.has("--list") { return fail show("Installed commands:${bsv.help.COMMANDS}") }
+    let .Some(word) = a.word("<command>") else {
+        std.os.write_stderr("${bsv.args.named(bsv.help.HELLO, program)}${bsv.help.COMMANDS}\n")
+        return
+    }
+    let lower = std.bytes.Bytes.new()
+    for c in word.view_of() { lower.push_byte(std.text.ascii_lower(c)) }
+    let name = bsv.fault.text_of(lower.view_of())
+    match name {
+        "cat" => {
+            let c = bsv.args.read(bsv.help.CAT, argv, false, program)?
+            if c.word("rows").is_some() { bsv.rewrite.cat_rows(c)? } else { bsv.beside.run(c)? }
+        }
+        "count" => bsv.count.run(bsv.args.read(bsv.help.COUNT, argv, false, program)?)?
+        "fixlengths" => bsv.lengths.run(bsv.args.read(bsv.help.FIXLENGTHS, argv, false, program)?)?
+        "flatten" => bsv.show.flatten(bsv.args.read(bsv.help.FLATTEN, argv, false, program)?)?
+        "fmt" => bsv.rewrite.fmt(bsv.args.read(bsv.help.FMT, argv, false, program)?)?
+        "frequency" => bsv.frequency.run(bsv.args.read(bsv.help.FREQUENCY, argv, false, program)?)?
+        "headers" => bsv.headers.run(bsv.args.read(bsv.help.HEADERS, argv, false, program)?)?
+        "index" => bsv.index.run(bsv.args.read(bsv.help.INDEX, argv, false, program)?)?
+        "input" => bsv.rewrite.input(bsv.args.read(bsv.help.INPUT, argv, false, program)?)?
+        "join" => bsv.join.run(bsv.args.read(bsv.help.JOIN, argv, false, program)?)?
+        "partition" => bsv.files.partition(bsv.args.read(bsv.help.PARTITION, argv, false, program)?)?
+        "sample" => bsv.sample.run(bsv.args.read(bsv.help.SAMPLE, argv, false, program)?)?
+        "search" => bsv.search.run(bsv.args.read(bsv.help.SEARCH, argv, false, program)?)?
+        "select" => bsv.rewrite.select(bsv.args.read(bsv.help.SELECT, argv, false, program)?)?
+        "slice" => bsv.slice.run(bsv.args.read(bsv.help.SLICE, argv, false, program)?)?
+        "sort" => bsv.sort.run(bsv.args.read(bsv.help.SORT, argv, false, program)?)?
+        "split" => bsv.files.split(bsv.args.read(bsv.help.SPLIT, argv, false, program)?)?
+        "stats" => bsv.stats.run(bsv.args.read(bsv.help.STATS, argv, false, program)?)?
+        "table" => bsv.show.table(bsv.args.read(bsv.help.TABLE, argv, false, program)?)?
+        "help" => return fail show("${bsv.args.named(bsv.help.MAIN, program)}${bsv.help.COMMANDS}")
+        _ => return fail bsv.fault.bad("Could not match '$name' with any of the allowed variants: [\"Cat\", \"Count\", \"FixLengths\", \"Flatten\", \"Fmt\", \"Frequency\", \"Headers\", \"Help\", \"Index\", \"Input\", \"Join\", \"Partition\", \"Sample\", \"Search\", \"Select\", \"Slice\", \"Sort\", \"Split\", \"Stats\", \"Table\"]")
+    }
+}

@@ -1,0 +1,152 @@
+namespace bsv.scan.tests
+
+/// Field ends and record starts found one byte at a time.
+fn slow(d: bsv.scan.Dialect, data: [u8]) -> (Vec<u64>, Vec<u64>) {
+    let ends: Vec<u64> = []
+    let starts: Vec<u64> = []
+    let at = bsv.scan.At.Record
+    for i in 0..data.len() {
+        let (next, done) = bsv.scan.step(d, at, data[i])
+        if at == .Record && !bsv.scan.is_newline(data[i]) { starts.push(i) }
+        if done { ends.push(i) }
+        at = next
+    }
+    if at != .Record { ends.push(data.len()) }
+    (ends, starts)
+}
+
+/// The same with [[bsv.scan.Index]], in windows of `window` bytes.
+fn fast(d: bsv.scan.Dialect, data: [u8], window: u64) -> (Vec<u64>, Vec<u64>) {
+    let ends: Vec<u64> = []
+    let starts: Vec<u64> = []
+    let x = bsv.scan.Index.new()
+    let at = bsv.scan.skip_newlines(data, 0)
+    while at < data.len() {
+        starts.push(at)
+        x.fill(d, data, at, at + window, true)
+        let row: u64 = 1
+        for i in 0..x.len {
+            let e = x.base + x.ends[i].to_u64()
+            ends.push(e)
+            if d.ends_record(data, e) {
+                if row < x.rows { starts.push(bsv.scan.skip_newlines(data, e + 1)) }
+                row += 1
+            }
+        }
+        at = x.next
+    }
+    (ends, starts)
+}
+
+/// Text made of the characters that matter.
+fn draw(mut t: std.Tape, most: u64, tidy: bool) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let n = t.pick(most)
+    for _ in 0..n {
+        if tidy {
+            // A quoted field, then a separator.
+            if t.pick(3) == 0 {
+                out.push('"')
+                for _ in 0..t.pick(12) {
+                    match t.pick(5) {
+                        0 => { out.push('"'); out.push('"') }
+                        1 => out.push(',')
+                        2 => out.push('\n')
+                        _ => out.push('q')
+                    }
+                }
+                out.push('"')
+            } else { for _ in 0..t.pick(9) { out.push('a') } }
+            match t.pick(5) {
+                0 => out.push('\n')
+                1 => { out.push('\r'); out.push('\n') }
+                _ => out.push(',')
+            }
+        } else {
+            match t.pick(9) {
+                0 | 1 => out.push('"')
+                2 => out.push(',')
+                3 => out.push('\n')
+                4 => out.push('\r')
+                5 => out.push('\\')
+                _ => out.push('x')
+            }
+        }
+    }
+    out
+}
+
+test "blocks agree with single bytes" (seed: u64, mut t: std.Tape) {
+    let tidy = t.pick(2) == 0
+    let data = draw(mut t, 400, tidy)
+    let window = 1 + t.pick(200)
+    let d = match t.pick(4) {
+        0 => bsv.scan.Dialect { quoting: false }
+        1 => bsv.scan.Dialect { escape: .Some('\\') }
+        _ => bsv.scan.Dialect {}
+    }
+    let a = slow(d, data)
+    let b = fast(d, data, window)
+    assert a.0 == b.0
+    assert a.1 == b.1
+}
+
+/// Records whose quoted fields have a letter at each end, as nearly all do.
+fn draw_clear(mut t: std.Tape, most: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _ in 0..t.pick(most) {
+        for col in 0..3 {
+            if t.pick(2) == 0 {
+                out.push('"')
+                out.push('q')
+                for _ in 0..t.pick(12) {
+                    match t.pick(5) {
+                        0 => { out.push('"'); out.push('"') }
+                        1 => out.push(',')
+                        2 => out.push('\n')
+                        _ => out.push('q')
+                    }
+                }
+                out.push('q')
+                out.push('"')
+            } else { for _ in 0..t.pick(9) { out.push('a') } }
+            out.push(if col == 2 { '\n' } else { ',' })
+        }
+    }
+    out
+}
+
+test "guesses are right when quoted fields start and end with letters" (seed: u64, mut t: std.Tape) {
+    let data = draw_clear(mut t, 60)
+    let d = bsv.scan.Dialect {}
+    let (_, starts) = slow(d, data)
+    if data.len() > 2 {
+        let at = 1 + t.pick(data.len() - 1)
+        let want = data.len()
+        for s in starts { if s >= at && s < want { want = s } }
+        // Something has to give it away: a quote next to a letter.
+        let near = data.view_of()[at - 1..]
+        let telling = false
+        for i in 1..near.len() { if (near[i - 1] == '"') != (near[i] == '"') && (near[i - 1] == 'q' || near[i] == 'q') { telling = true } }
+        if telling { assert bsv.scan.guess(d, data, at) == want }
+    }
+}
+
+test "a record cut short is left for later" {
+    let x = bsv.scan.Index.new()
+    let d = bsv.scan.Dialect {}
+    x.fill(d, "a,b\nc,\"d\n", 0, 100, false)
+    assert x.rows == 1 && x.len == 2 && x.next == 4 && x.cut
+    x.fill(d, "a,b\nc,\"d\n", 0, 100, true)
+    assert x.rows == 2 && x.len == 4 && x.next == 9 && !x.cut
+}
+
+test "records of another length are found" {
+    let x = bsv.scan.Index.new()
+    let d = bsv.scan.Dialect {}
+    let data = "a,b\nc,d\ne\nf,g,h\n"
+    x.fill(d, data, 0, 100, true)
+    assert x.odd_one(d, data, 2) == Option.Some((2, 1))
+    x.fill(d, "a,b\nc,d\n", 0, 100, true)
+    assert x.odd_one(d, "a,b\nc,d\n", 2) == Option.None
+}

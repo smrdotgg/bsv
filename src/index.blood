@@ -1,0 +1,95 @@
+/// `index`: a file that says where each record starts, for commands that don't need all of them.
+///
+/// It has the position of every record, the header included, as big-endian 64-bit numbers, and then
+/// their count. xsv and bsv can use each other's.
+namespace bsv.index
+
+/// An index that was found next to its file.
+pub struct Marks { bytes: std.bytes.Bytes, len: u64, raw: i32 }
+
+priv fn number_at(raw: i32, at: u64) -> u64 needs { std.os.Libc } fails { bsv.fault.Fault } {
+    let b = std.bytes.Bytes.new()
+    match try { b.read_at(raw, at, 8)? } {
+        .Ok(n) => if n < 8 { return fail bsv.fault.bad("failed to fill whole buffer") }
+        .Err(e) => return fail bsv.fault.os(e)
+    }
+    let n: u64 = 0
+    for c in b.view_of() { n = (n << 8) | c.to_u64() }
+    n
+}
+
+priv fn name_of(path: [u8]) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(path)
+    b.push_str(".idx")
+    b
+}
+
+/// Finds the index of an input. One that is older than its file is worse than none.
+pub fn find(s: bsv.text.Source) -> Option<Marks> needs { std.os.Libc } fails { bsv.fault.Fault } {
+    let .Some(path) = s.path else { return .None }
+    let raw = 0i32
+    match try { std.os.open_bytes(name_of(path.view_of()).view_of(), std.os.O_RDONLY, 0)? } {
+        .Ok(fd) => raw = std.os.into_raw(move fd)
+        .Err(_) => return .None
+    }
+    let fd = std.os.from_raw(raw)
+    let mine = try { fd.fstat()? }
+    let _ = std.os.into_raw(move fd)
+    let its = try { std.os.stat_bytes(path.view_of())? }
+    if its is .Err(e) { return fail bsv.fault.os(e) }
+    if mine is .Err(e) { return fail bsv.fault.os(e) }
+    if mine is .Ok(a) && its is .Ok(b) {
+        if std.sys.stat_mtime(b).sec > std.sys.stat_mtime(a).sec {
+            return fail bsv.fault.bad("The CSV file was modified after the index file. Please re-create the index.")
+        }
+        let size = std.num.max(std.sys.stat_size(a), 0).to_u64()
+        if size < 8 { return fail bsv.fault.bad("Invalid argument (os error 22)") }
+        return .Some(Marks { bytes: std.bytes.Bytes.new(), len: number_at(raw, size - 8)?, raw })
+    }
+    .None
+}
+
+/// How many records there are, not counting the header.
+pub fn Marks.count(m: Marks, bare: bool) -> u64 { if bare || m.len == 0 { m.len } else { m.len - 1 } }
+
+/// Where record `i` starts, counting the header if there is one.
+pub fn Marks.at(m: Marks, i: u64) -> u64 needs { std.os.Libc } fails { bsv.fault.Fault } { number_at(m.raw, i * 8)? }
+
+struct Index { d: bsv.scan.Dialect, fields: u64 }
+
+impl bsv.flow.Job<bsv.scan.Index> for Index {
+    fn state(j: Index) -> bsv.scan.Index { bsv.scan.Index.new() }
+    fn work(j: Index, mut s: bsv.scan.Index, data: [u8], c: bsv.flow.Chunk, mut p: bsv.flow.Part) -> bsv.flow.Done {
+        bsv.flow.windows(j.d, j.fields, data, c, mut s) { x =>
+            let at = bsv.scan.after_end(data, x.base)
+            for i in 0..x.rows {
+                p.out.push_u64_be(c.base + at)
+                at = x.base + x.ends[i * j.fields + j.fields - 1].to_u64() + 1
+            }
+        }
+    }
+    fn keep(j: Index, mut p: bsv.flow.Part) {}
+}
+
+pub fn run(a: bsv.args.Args) needs { std.os.Libc, std.tasks.Tasks, std.sys.Env } fails { bsv.fault.Fault } {
+    let src = bsv.text.Source.new(a.word("<input>"), a.char("--delimiter")?)
+    let .Some(path) = src.path else { return fail bsv.fault.bad("Cannot use <stdin> here") }
+    let t = src.open(false)?
+    defer t.close()
+    let out = bsv.run.create(.Some(a.value("--output") ?? name_of(path.view_of())))?
+    let x = bsv.scan.Index.new()
+    let tail = std.bytes.Bytes.new()
+    let n: u64 = 0
+    if t.head(mut x)? is .Some(h) {
+        // The header counts from the very start, whatever comes before it.
+        tail.push_u64_be(0)
+        bsv.run.write(out, tail.view_of())?
+        tail.clear()
+        let p = bsv.flow.Plan { out, ..bsv.flow.Plan.new(t, h, false) }
+        let done: bsv.flow.Outcome<bsv.scan.Index> = bsv.flow.run(t, p, Index { d: t.d, fields: p.fields })?
+        n = 1 + done.rows
+    }
+    tail.push_u64_be(n)
+    bsv.run.write(out, tail.view_of())?
+}

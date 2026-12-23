@@ -1,0 +1,450 @@
+/// Finding where fields and records end, 64 bytes at a time.
+///
+/// The rules are those of the Rust `csv` crate, which xsv reads with. A quote only means something
+/// at the start of a field or inside a quoted one. `\n` and `\r` both end a record, and an empty
+/// line isn't one, so `\r\n` needs no special care. Text after a closing quote belongs to the field.
+namespace bsv.scan
+
+/// How a file is written.
+@derive(Copy)
+pub struct Dialect {
+    pub delim: u8 = ','
+    pub quote: u8 = '"'
+    /// Whether the quote character means anything.
+    pub quoting: bool = true
+    /// A character that makes the next one in a quoted field literal.
+    pub escape: Option<u8> = .None
+}
+
+/// Whether masks can tell what a byte means. Otherwise every byte goes through [[step]].
+pub fn Dialect.is_plain(d: Dialect) -> bool {
+    !is_newline(d.delim) && (!d.quoting || (d.quote != d.delim && !is_newline(d.quote) && d.escape.is_none()))
+}
+
+@inline(always)
+pub fn is_newline(c: u8) -> bool { c == '\n' || c == '\r' }
+
+/// Whether the byte at `at`, where a field ends, also ends the record.
+@inline(always)
+pub fn Dialect.ends_record(d: Dialect, data: [u8], at: u64) -> bool { at >= data.len() || data[at] != d.delim }
+
+/// What the next byte is part of.
+@derive(Copy, Eq, Show)
+pub enum At {
+    /// Between records, where newlines mean nothing.
+    Record
+    /// The start of a field after a delimiter.
+    Field
+    /// A field without quotes, or what follows the closing one.
+    Text
+    Quoted
+    /// Right after a quote in a quoted field: it ended the field, or is half of a doubled one.
+    Quote
+    /// Right after the escape character.
+    Escape
+}
+
+/// What a byte does to the state, and whether it ends a field.
+@inline
+pub fn step(d: Dialect, at: At, c: u8) -> (At, bool) {
+    match at {
+        .Quoted => {
+            if c == d.quote { return (.Quote, false) }
+            if d.escape is .Some(e) && c == e { return (.Escape, false) }
+            return (.Quoted, false)
+        }
+        .Escape => return (.Quoted, false)
+        .Record => if is_newline(c) { return (.Record, false) }
+        .Quote => if c == d.quote { return (.Quoted, false) }
+        .Field | .Text => {}
+    }
+    if d.quoting && c == d.quote && (at == .Record || at == .Field) { return (.Quoted, false) }
+    if c == d.delim { return (.Field, true) }
+    if is_newline(c) { return (.Record, true) }
+    (.Text, false)
+}
+
+/// What one block leaves for the next: each is one bit, except `inside`, which is all ones in a
+/// quoted field.
+@derive(Copy)
+pub struct Carry {
+    pub inside: u64
+    /// The last byte ended a field.
+    pub sep: u64
+    /// The last byte ended a record, or was a newline between two.
+    pub newline: u64
+    /// The last byte was a quote that may have closed a field.
+    pub closed: u64
+    pub escaped: bool
+}
+
+pub const ALL: u64 = 0xffff_ffff_ffff_ffff
+
+@inline(always)
+pub fn Carry.at(s: At) -> Carry {
+    Carry {
+        inside: if s == .Quoted || s == .Escape { ALL } else { 0 }
+        sep: if s == .Record || s == .Field { 1 } else { 0 }
+        newline: if s == .Record { 1 } else { 0 }
+        closed: if s == .Quote { 1 } else { 0 }
+        escaped: s == .Escape
+    }
+}
+
+pub fn Carry.state(c: Carry) -> At {
+    if c.escaped { return .Escape }
+    if c.inside != 0 { return .Quoted }
+    if c.closed != 0 { return .Quote }
+    if c.newline != 0 { return .Record }
+    if c.sep != 0 { return .Field }
+    .Text
+}
+
+/// Where fields end in one block. `rows` marks those that end a record as well.
+@derive(Copy)
+pub struct Ends { pub seps: u64, pub rows: u64, pub quotes: u64 }
+
+@inline(always) @overflow(wrap)
+fn prefix_xor(q: u64) -> u64 {
+    let p = q ^ (q << 1)
+    p ^= p << 2
+    p ^= p << 4
+    p ^= p << 8
+    p ^= p << 16
+    p ^ (p << 32)
+}
+
+/// Finds the ends in 64 bytes of a plain dialect.
+@inline(always) @overflow(wrap)
+pub fn block(d: Dialect, v: simd<u8, 64>, mut c: Carry) -> Ends {
+    let delim = (v == d.delim).bitmask()
+    let newline = ((v == '\n') | (v == '\r')).bitmask()
+    let quotes = if d.quoting { (v == d.quote).bitmask() } else { 0 }
+    if (quotes | c.inside) == 0 {
+        // After a newline another one ends nothing.
+        let rows = newline & ~((newline << 1) | c.newline)
+        let seps = delim | rows
+        c.sep = (delim | newline) >> 63
+        c.newline = newline >> 63
+        c.closed = 0
+        return Ends { seps, rows, quotes: 0 }
+    }
+    quoted_block(d, v, delim, newline, quotes, mut c)
+}
+
+@inline @overflow(wrap)
+fn quoted_block(d: Dialect, v: simd<u8, 64>, delim_in: u64, newline_in: u64, quotes: u64, mut c: Carry) -> Ends {
+    if quotes == 0 { return Ends { seps: 0, rows: 0, quotes: 0 } }
+    let inside = prefix_xor(quotes) ^ c.inside
+    let delim = delim_in & ~inside
+    let newline = newline_in & ~inside
+    let opens = quotes & inside
+    let closes = quotes & ~inside
+    let any = delim | newline
+    let after_sep = (any << 1) | c.sep
+    let after_close = (closes << 1) | c.closed
+    // Quotes come in pairs only if they open right after a separator or a closing one, and if what
+    // follows a closing one is a separator or a quote.
+    if ((opens & ~(after_sep | after_close)) | (after_close & ~(any | opens))) != 0 { return odd_block(d, v, mut c) }
+    let rows = newline & ~((newline << 1) | c.newline)
+    c.inside = (inside.to_i64() >> 63).to_u64()
+    c.sep = any >> 63
+    c.newline = newline >> 63
+    c.closed = closes >> 63
+    Ends { seps: delim | rows, rows, quotes }
+}
+
+/// The same byte by byte, for any dialect and any quotes.
+@inline(never)
+pub fn odd_block(d: Dialect, v: simd<u8, 64>, mut c: Carry) -> Ends {
+    let bytes = std.simd.u8x64.to_array(v)
+    let at = c.state()
+    let out = Ends { seps: 0, rows: 0, quotes: 0 }
+    for i in 0..64 {
+        let bit = 1u64 << i
+        if d.quoting && bytes[i] == d.quote { out.quotes |= bit }
+        let (next, ends) = step(d, at, bytes[i])
+        if ends {
+            out.seps |= bit
+            if next == .Record { out.rows |= bit }
+        }
+        at = next
+    }
+    c = Carry.at(at)
+    out
+}
+
+/// A byte that means nothing in this dialect, to pad with.
+pub fn Dialect.filler(d: Dialect) -> u8 {
+    for c in [0u8, 1u8, 2u8, 3u8] {
+        if c != d.delim && c != d.quote && d.escape != Option.Some(c) { return c }
+    }
+    4
+}
+
+/// The 64 bytes at `at`, of which those past the end are filler.
+@inline(always)
+pub fn load(data: [u8], at: u64, filler: u8) -> simd<u8, 64> {
+    if at + 64 <= data.len() { std.simd.u8x64.load(data, at) } else { std.simd.u8x64.load_tail(data, at, filler) }
+}
+
+/// The separators of a run of whole records.
+pub struct Index {
+    /// Where each field ends, counted from `base`.
+    pub ends: buf<u32>
+    pub len: u64
+    pub base: u64
+    pub rows: u64
+    /// Whether any field may have a quote in it.
+    pub quotes: bool
+    /// Where the record after these starts, past any empty lines.
+    pub next: u64
+    /// The text ran out in the middle of a record, which starts at `next`.
+    pub cut: bool
+}
+
+pub fn Index.new() -> Index {
+    Index { ends: std.buf.filled<u32>(ROOM + 128, 0), len: 0, base: 0, rows: 0, quotes: false, next: 0, cut: false }
+}
+
+const ROOM: u64 = 1 << 12
+
+/// The first byte at or after `at` that isn't a newline.
+@inline
+pub fn skip_newlines(data: [u8], at: u64) -> u64 {
+    let i = at
+    while i < data.len() && is_newline(data[i]) { i += 1 }
+    i
+}
+
+/// Appends the position of every set bit.
+@inline(always) @overflow(wrap)
+fn unpack(mut ends: buf<u32>, len: u64, at: u32, bits: u64) -> u64 {
+    let n = bits.popcount()
+    let out: [u32] = ends.slice_mut(len, len + 64)
+    let b = bits
+    for k in 0..8 {
+        out[k] = at + b.trailing_zeros().to_u32()
+        b = b & (b - 1)
+    }
+    if n > 8 {
+        for k in 8..16 {
+            out[k] = at + b.trailing_zeros().to_u32()
+            b = b & (b - 1)
+        }
+        let k: u64 = 16
+        while b != 0 {
+            out[k & 63] = at + b.trailing_zeros().to_u32()
+            b = b & (b - 1)
+            k += 1
+        }
+    }
+    len + n
+}
+
+/// Indexes the records that start in `from..to`, `from` being the start of one. With `last`, the
+/// end of `data` ends the last record. Without, a record that `data` doesn't hold all of is left out.
+@overflow(wrap)
+pub fn Index.fill(mut x: Index, d: Dialect, data: [u8], from: u64, to: u64, last: bool) {
+    let c = Carry.at(.Record)
+    let plain = d.is_plain()
+    let filler = d.filler()
+    let at = from
+    let len: u64 = 0
+    let rows: u64 = 0
+    let quotes: u64 = 0
+    x.base = from
+    x.cut = false
+    while at < to && at < data.len() {
+        if len + 64 > x.ends.len() { x.grow(len) }
+        let v = load(data, at, filler)
+        let e = if plain { block(d, v, mut c) } else { odd_block(d, v, mut c) }
+        quotes |= e.quotes
+        rows += e.rows.popcount()
+        len = unpack(mut x.ends, len, (at - from).to_u32(), e.seps)
+        at += 64
+    }
+    x.len = len
+    x.rows = rows
+    // Where the last whole record ends among the separators, and where the one after it starts.
+    let whole = x.back(d, data, len)
+    let next = x.after(data, whole)
+    if next < to && next < data.len() {
+        // That one goes on past `to`.
+        let found = false
+        while !found && at < data.len() {
+            if len + 64 > x.ends.len() { x.grow(len) }
+            let v = load(data, at, filler)
+            let e = if plain { block(d, v, mut c) } else { odd_block(d, v, mut c) }
+            quotes |= e.quotes
+            let seps = e.seps
+            if e.rows != 0 {
+                found = true
+                let first = e.rows & (0 - e.rows)
+                seps &= first | (first - 1)
+            }
+            len = unpack(mut x.ends, len, (at - from).to_u32(), seps)
+            at += 64
+        }
+        assert at - from < 0xffff_0000
+        if found {
+            x.rows += 1
+            whole = len
+            next = x.after(data, whole)
+        } else if last {
+            if len + 64 > x.ends.len() { x.grow(len) }
+            x.ends[len] = (data.len() - from).to_u32()
+            x.rows += 1
+            whole = len + 1
+            next = data.len()
+        } else { x.cut = true }
+    } else {
+        // Records that start past `to` are someone else's.
+        while x.rows > 1 {
+            let prior = x.back(d, data, whole - 1)
+            let start = x.after(data, prior)
+            if start < to { break }
+            whole = prior
+            next = start
+            x.rows -= 1
+        }
+    }
+    x.quotes = quotes != 0
+    x.len = whole
+    x.next = next
+}
+
+/// Leaves only the first `rows` records, which have `fields` fields each.
+pub fn Index.keep(mut x: Index, rows: u64, fields: u64) {
+    x.rows = rows
+    x.len = rows * fields
+}
+
+/// Where the record that starts at `at` begins if empty lines before it count as part of it.
+pub fn after_end(data: [u8], at: u64) -> u64 {
+    let i = at
+    while i > 0 && is_newline(data[i - 1]) { i -= 1 }
+    if i == 0 || i == at { i } else { i + 1 }
+}
+
+/// How many separators there are up to and with the last one before `n` that ends a record.
+fn Index.back(x: Index, d: Dialect, data: [u8], n: u64) -> u64 {
+    let i = n
+    while i > 0 && !d.ends_record(data, x.base + x.ends[i - 1].to_u64()) { i -= 1 }
+    i
+}
+
+/// Where the record after the first `n` separators starts.
+@inline
+fn Index.after(x: Index, data: [u8], n: u64) -> u64 {
+    if n == 0 { x.base } else { skip_newlines(data, x.base + x.ends[n - 1].to_u64() + 1) }
+}
+
+@inline(never)
+fn Index.grow(mut x: Index, len: u64) {
+    let more = std.buf.filled<u32>(x.ends.len() * 2, 0)
+    more.copy_from_slice(0, x.ends.slice(0, len), 0, len)
+    x.ends = more
+}
+
+/// The first record that doesn't have `n` fields, as its number here and its number of fields.
+@overflow(wrap)
+pub fn Index.odd_one(x: Index, d: Dialect, data: [u8], n: u64) -> Option<(u64, u64)> {
+    if x.len == x.rows * n {
+        let ends: [u32] = x.ends.slice(0, x.len)
+        let base = x.base
+        let i = n - 1
+        let good = true
+        while i < ends.len() {
+            if !d.ends_record(data, base + ends[i].to_u64()) {
+                good = false
+                break
+            }
+            i += n
+        }
+        if good { return .None }
+    }
+    let row: u64 = 0
+    let from: u64 = 0
+    for i in 0..x.len {
+        if d.ends_record(data, x.base + x.ends[i].to_u64()) {
+            if i + 1 - from != n { return .Some((row, i + 1 - from)) }
+            row += 1
+            from = i + 1
+        }
+    }
+    .None
+}
+
+/// How far to look for a hint of whether a place is inside quotes.
+const LOOK: u64 = 1 << 16
+
+/// The quotes in this block, and what follows them, that make no sense given where it is.
+@inline(always) @overflow(wrap)
+fn nonsense(delim_in: u64, newline_in: u64, quotes: u64, mut c: Carry) -> u64 {
+    let inside = prefix_xor(quotes) ^ c.inside
+    let any = (delim_in | newline_in) & ~inside
+    let opens = quotes & inside
+    let closes = quotes & ~inside
+    let after_sep = (any << 1) | c.sep
+    let after_close = (closes << 1) | c.closed
+    c.inside = (inside.to_i64() >> 63).to_u64()
+    c.sep = any >> 63
+    c.closed = closes >> 63
+    (opens & ~(after_sep | after_close)) | (after_close & ~(any | opens))
+}
+
+/// Where the first record at or after `at` probably starts. It takes a look at the quotes that
+/// follow, which nearly always make sense only inside a quoted field or only outside. Whoever uses
+/// this has to check it against where the text before really ends.
+@overflow(wrap)
+pub fn guess(d: Dialect, data: [u8], at: u64) -> u64 {
+    if at >= data.len() { return data.len() }
+    let filler = d.filler()
+    let from = at - 1
+    let before: u8 = if from > 0 { data[from - 1] } else { '\n' }
+    let outside = Carry { inside: 0, sep: if before == d.delim || is_newline(before) { 1 } else { 0 }, newline: 0, closed: if d.quoting && before == d.quote { 1 } else { 0 }, escaped: false }
+    let within = Carry { inside: ALL, sep: 0, newline: 0, closed: 0, escaped: false }
+    let start = outside
+    if d.quoting {
+        let i = from
+        let a = outside
+        let b = within
+        while i < data.len() && i < from + LOOK {
+            let v = load(data, i, filler)
+            let quotes = (v == d.quote).bitmask()
+            let delim = (v == d.delim).bitmask()
+            let newline = ((v == '\n') | (v == '\r')).bitmask()
+            let wrong_a = nonsense(delim, newline, quotes, mut a)
+            let wrong_b = nonsense(delim, newline, quotes, mut b)
+            if (wrong_a | wrong_b) != 0 {
+                // The reading that holds up longer. No bits count as 64.
+                if wrong_a.trailing_zeros() < wrong_b.trailing_zeros() { start = within }
+                break
+            }
+            i += 64
+        }
+    }
+    let c = start
+    let i = from
+    while i < data.len() {
+        let e = block(d, load(data, i, filler), mut c)
+        if e.rows != 0 { return skip_newlines(data, i + e.rows.trailing_zeros() + 1) }
+        i += 64
+    }
+    data.len()
+}
+
+/// Goes through the text from `at`, where `c` holds, as far as whole blocks reach. Gives the place
+/// after the end of the last record in it, or 0 if none ends there.
+pub fn last_end(d: Dialect, data: [u8], mut at: u64, mut c: Carry) -> u64 {
+    let end: u64 = 0
+    let plain = d.is_plain()
+    while at + 64 <= data.len() {
+        let v = std.simd.u8x64.load(data, at)
+        let e = if plain { block(d, v, mut c) } else { odd_block(d, v, mut c) }
+        if e.rows != 0 { end = at + 64 - e.rows.leading_zeros() }
+        at += 64
+    }
+    end
+}

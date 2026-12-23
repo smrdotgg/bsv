@@ -1,0 +1,86 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: How long each machine compares random command lines
+        default: "600"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: build ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x64, os: ubuntu-24.04 }
+          - { name: linux-arm64, os: ubuntu-24.04-arm }
+          - { name: macos-arm64, os: macos-15 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/blood
+      - run: blood check
+      - run: blood test
+      - run: blood build --release -o bsv
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: bsv-${{ matrix.name }}
+          path: bsv
+          if-no-files-found: error
+
+  xsv:
+    name: same as xsv ${{ matrix.name }}
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x64, os: ubuntu-24.04 }
+          - { name: linux-arm64, os: ubuntu-24.04-arm }
+          - { name: macos-arm64, os: macos-15 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: bsv-${{ matrix.name }}
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            build/xsv
+            ~/.cargo/registry
+          key: xsv-${{ matrix.name }}-${{ hashFiles('tests/xsv.sh') }}
+      - run: chmod +x bsv && tests/xsv.sh build/xsv
+      - name: xsv's own tests
+        run: tests/xsv.sh build/xsv bsv
+      - name: Random command lines
+        shell: bash
+        env:
+          SECS: ${{ inputs.seconds || '90' }}
+        run: |
+          for i in 1 2; do
+            python3 tests/compare.py --xsv build/xsv/xsv --bsv ./bsv --seconds "$SECS" --jobs 2 --seed "$((GITHUB_RUN_ID % 1000000 * 10 + i))000000" > "part$i.txt" 2>&1 & jobs+=($!)
+          done
+          code=0; for j in "${jobs[@]}"; do wait "$j" || code=1; done
+          cat part?.txt; exit $code
+      - name: Large files
+        if: ${{ !cancelled() }}
+        run: python3 tests/large.py --xsv build/xsv/xsv --bsv ./bsv --rows 200000 --seed "$((GITHUB_RUN_ID % 1000000))"

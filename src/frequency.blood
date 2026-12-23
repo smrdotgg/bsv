@@ -1,0 +1,132 @@
+/// `frequency`: how often each value comes up in each column.
+namespace bsv.frequency
+
+/// The values of a column and how many times each was there.
+pub struct Counts { pub keys: bsv.keys.Keys, pub counts: Vec<u64> }
+
+pub fn Counts.new() -> Counts { Counts { keys: bsv.keys.Keys.new(), counts: [] } }
+
+/// Counts a value.
+@inline
+pub fn Counts.add(mut c: Counts, d: [u8], from: u64, len: u64) {
+    let id = c.keys.id(d, from, len)
+    if id == c.counts.len() { c.counts.push(1) } else { c.counts[id] += 1 }
+}
+
+/// Adds what another one counted.
+pub fn Counts.merge(mut c: Counts, other: Counts) {
+    let b = std.bytes.Bytes.new()
+    for i in 0..other.keys.len() {
+        b.clear()
+        other.keys.push_to(i, mut b)
+        let id = c.keys.id(b.view_of(), 0, b.len())
+        if id == c.counts.len() { c.counts.push(other.counts[i]) } else { c.counts[id] += other.counts[i] }
+    }
+}
+
+struct Frequency { d: bsv.scan.Dialect, fields: u64, columns: Vec<u64>, no_nulls: bool }
+
+struct State { x: bsv.scan.Index, room: std.bytes.Bytes, tables: Vec<Counts> }
+
+impl bsv.flow.Job<State> for Frequency {
+    fn state(j: Frequency) -> State {
+        State { x: bsv.scan.Index.new(), room: std.bytes.Bytes.new(), tables: Vec.from_fn(j.columns.len()) { _ => Counts.new() } }
+    }
+    fn work(j: Frequency, mut s: State, data: [u8], c: bsv.flow.Chunk, mut p: bsv.flow.Part) -> bsv.flow.Done {
+        bsv.flow.windows(j.d, j.fields, data, c, mut s.x) { x =>
+            for i in 0..j.columns.len() {
+                bsv.rows.column(data, x, j.fields, j.columns[i]) { a, b =>
+                    // Nothing to unquote or trim, as nearly always.
+                    if a < b && data[a] > ' ' && data[a] < 0x80 && data[b - 1] > ' ' && data[b - 1] < 0x80 && (!x.quotes || data[a] != j.d.quote) { s.tables[i].add(data, a, b - a) } else {
+                        let text = bsv.field.trim(bsv.field.text(j.d, data[a..b], mut s.room))
+                        if !text.is_empty() || !j.no_nulls { s.tables[i].add(text, 0, text.len()) }
+                    }
+                }
+            }
+        }
+    }
+    fn keep(j: Frequency, mut p: bsv.flow.Part) {}
+}
+
+/// Whether value `a` is listed before value `b`.
+priv fn Counts.before(c: Counts, rising: bool, a: u64, b: u64) -> bool {
+    if c.counts[a] != c.counts[b] { (c.counts[a] < c.counts[b]) == rising } else { c.keys.compare(a, b) == .Less }
+}
+
+/// The most frequent values, or the least, by number. Values that are as frequent go by their bytes.
+priv fn Counts.top(c: Counts, limit: u64, rising: bool) -> Vec<u64> {
+    let n = c.counts.len()
+    if limit == 0 || limit * 16 > n {
+        let all: Vec<u64> = Vec.from_fn(n) { i => i }
+        all.sort_unstable_by { a, b => if a == b { .Equal } else if c.before(rising, a, b) { .Less } else { .Greater } }
+        if limit > 0 { all.truncate(limit) }
+        return all
+    }
+    // Few of many: keep the best so far in order.
+    let best: Vec<u64> = []
+    for i in 0..n {
+        if best.len() == limit {
+            if !c.before(rising, i, best[limit - 1]) { continue }
+            best.truncate(limit - 1)
+        }
+        let at = best.len()
+        best.push(i)
+        while at > 0 && c.before(rising, i, best[at - 1]) {
+            best[at] = best[at - 1]
+            at -= 1
+        }
+        best[at] = i
+    }
+    best
+}
+
+pub fn run(a: bsv.args.Args) needs { std.os.Libc, std.tasks.Tasks, std.sys.Env } fails { bsv.fault.Fault } {
+    let columns = bsv.columns.parse((a.value("--select") ?? std.bytes.Bytes.new()).view_of())?
+    let limit = a.number("--limit")? ?? 10
+    let jobs = a.number("--jobs")? ?? 0
+    let src = bsv.text.Source.new(a.word("<input>"), a.char("--delimiter")?)
+    let bare = bsv.run.no_headers(a)
+    let out = bsv.run.create(a.value("--output"))?
+    let _ = bsv.index.find(src)?
+    let t = src.open(true)?
+    defer t.close()
+    let x = bsv.scan.Index.new()
+    let h = t.head(mut x)? ?? bsv.text.Head { fields: [], next: 0 }
+    let chosen = columns.of(h.fields, !bare)?
+    // Every column is counted once, however often and in whatever order they were asked for.
+    let once = chosen.clone()
+    once.sort()
+    once.dedup()
+    let s = bsv.field.Style {}
+    let b = std.bytes.Bytes.new()
+    let tables: Vec<Counts> = []
+    if !h.fields.is_empty() {
+        let p = bsv.flow.Plan { exact: true, ..bsv.flow.Plan.new(t, h, bare) }
+        if jobs > 0 { p.workers = std.num.min(p.workers, jobs) }
+        let done: bsv.flow.Outcome<State> = bsv.flow.run(t, p, Frequency { d: t.d, fields: p.fields, columns: once, no_nulls: a.has("--no-nulls") })?
+        let states = done.states
+        tables = std.mem.take(mut states[0].tables)
+        for i in 1..states.len() { for k in 0..tables.len() { tables[k].merge(states[i].tables[k]) } }
+    }
+    b.push_str("field,value,count\n")
+    let value = std.bytes.Bytes.new()
+    for i in 0..std.num.min(chosen.len(), tables.len()) {
+        let name = if bare { std.bytes.Bytes.from_vec(std.bytes.of_str("${i + 1}")) } else { h.fields[chosen[i]].clone() }
+        for id in tables[i].top(limit, a.has("--asc")) {
+            value.clear()
+            tables[i].keys.push_to(id, mut value)
+            if value.is_empty() { value.push_str("(NULL)") }
+            s.push(name.view_of(), mut b)
+            b.push_byte(',')
+            s.push(value.view_of(), mut b)
+            b.push_byte(',')
+            b.push_u64(tables[i].counts[id])
+            b.push_byte('\n')
+            if b.len() > 1 << 17 {
+                bsv.run.write(out, b.view_of())?
+                b.clear()
+            }
+        }
+    }
+    bsv.run.write(out, b.view_of())?
+}

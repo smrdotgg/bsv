@@ -1,0 +1,125 @@
+/// The stable sort of Rust's standard library at the time of xsv 0.13.0.
+///
+/// Any stable sort gives the same result as long as the order makes sense. With numbers that aren't
+/// any, such as NaN, it doesn't, and what comes out depends on which elements are compared.
+namespace bsv.steady
+
+@derive(Copy)
+priv struct Run { start: u64, len: u64 }
+
+/// Puts `v[from]` in its place among `v[from + 1..to]`, which are in order.
+priv fn insert_head(mut v: Vec<u64>, from: u64, to: u64, less: |u64, u64| -> bool) {
+    let head = v[from]
+    let i = from + 1
+    while i < to {
+        if !less(v[i], head) { break }
+        v[i - 1] = v[i]
+        i += 1
+    }
+    v[i - 1] = head
+}
+
+/// Merges two runs that are next to each other, starting at the shorter one's end.
+priv fn merge(mut v: Vec<u64>, from: u64, mid: u64, to: u64, mut room: Vec<u64>, less: |u64, u64| -> bool) {
+    room.clear()
+    if mid - from <= to - mid {
+        for i in from..mid { room.push(v[i]) }
+        let a: u64 = 0
+        let b = mid
+        let out = from
+        while a < room.len() && b < to {
+            if less(v[b], room[a]) {
+                v[out] = v[b]
+                b += 1
+            } else {
+                v[out] = room[a]
+                a += 1
+            }
+            out += 1
+        }
+        while a < room.len() {
+            v[out] = room[a]
+            a += 1
+            out += 1
+        }
+        return
+    }
+    for i in mid..to { room.push(v[i]) }
+    let a = mid
+    let b = room.len()
+    let out = to
+    while a > from && b > 0 {
+        out -= 1
+        if less(room[b - 1], v[a - 1]) {
+            a -= 1
+            v[out] = v[a]
+        } else {
+            b -= 1
+            v[out] = room[b]
+        }
+    }
+    while b > 0 {
+        b -= 1
+        out -= 1
+        v[out] = room[b]
+    }
+}
+
+/// Which run to merge with the one after it, if any.
+priv fn collapse(runs: Vec<Run>) -> Option<u64> {
+    let n = runs.len()
+    if n < 2 { return .None }
+    let due = runs[n - 1].start == 0 || runs[n - 2].len <= runs[n - 1].len || (n >= 3 && runs[n - 3].len <= runs[n - 2].len + runs[n - 1].len) || (n >= 4 && runs[n - 4].len <= runs[n - 3].len + runs[n - 2].len)
+    if !due { return .None }
+    .Some(if n >= 3 && runs[n - 3].len < runs[n - 1].len { n - 3 } else { n - 2 })
+}
+
+/// Sorts numbers that stand for whatever `less` compares.
+pub fn sort(mut v: Vec<u64>, less: |u64, u64| -> bool) {
+    let len = v.len()
+    if len < 2 { return }
+    if len <= 20 {
+        let i = len - 1
+        while i > 0 {
+            i -= 1
+            insert_head(mut v, i, len, less)
+        }
+        return
+    }
+    let room: Vec<u64> = []
+    let runs: Vec<Run> = []
+    let end = len
+    while end > 0 {
+        // Runs are found from the end, and one that goes down is turned around.
+        let start = end - 1
+        if start > 0 {
+            start -= 1
+            if less(v[start + 1], v[start]) {
+                while start > 0 && less(v[start], v[start - 1]) { start -= 1 }
+                let (i, j) = (start, end - 1)
+                while i < j {
+                    let x = v[i]
+                    v[i] = v[j]
+                    v[j] = x
+                    i += 1
+                    j -= 1
+                }
+            } else {
+                while start > 0 && !less(v[start], v[start - 1]) { start -= 1 }
+            }
+        }
+        while start > 0 && end - start < 10 {
+            start -= 1
+            insert_head(mut v, start, end, less)
+        }
+        runs.push(Run { start, len: end - start })
+        end = start
+        while collapse(runs) is .Some(r) {
+            let left = runs[r + 1]
+            let right = runs[r]
+            merge(mut v, left.start, left.start + left.len, right.start + right.len, mut room, less)
+            runs[r] = Run { start: left.start, len: left.len + right.len }
+            let _ = try { runs.remove(r + 1)? }
+        }
+    }
+}

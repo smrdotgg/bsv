@@ -1,0 +1,131 @@
+/// `cat columns`: the records of all inputs next to each other.
+namespace bsv.beside
+
+/// Where one input is being read.
+struct Side {
+    d: bsv.scan.Dialect
+    x: bsv.scan.Index
+    /// The next separator in `x`, and where its field starts.
+    at: u64
+    start: u64
+    fields: u64
+    /// Where its records start.
+    from: u64
+    rows: u64
+    over: bool
+}
+
+/// How much of an input is indexed at a time.
+const WINDOW: u64 = 1 << 15
+
+/// Makes sure that there is a record, if there are any left.
+@inline
+priv fn Side.ready(mut s: Side, data: [u8]) -> bool {
+    while s.at >= s.x.len {
+        if s.over || s.x.next >= data.len() {
+            s.over = true
+            return false
+        }
+        let next = s.x.next
+        s.x.fill(s.d, data, next, std.num.min(next + WINDOW, data.len()), true)
+        s.at = 0
+        s.start = next
+    }
+    true
+}
+
+/// Appends the next record's fields. Fails if there aren't as many as before.
+priv fn Side.take(mut s: Side, data: [u8], c: bsv.rows.Recode, begin: u64, mut out: std.bytes.Bytes) fails { bsv.fault.Fault } {
+    let row = bsv.rows.Row { start: s.start, first: s.at, fields: 0 }
+    loop {
+        let last = s.d.ends_record(data, s.x.base + s.x.ends[s.at].to_u64())
+        s.at += 1
+        row.fields += 1
+        if last { break }
+    }
+    let (_, end) = row.span(s.x, row.fields - 1)
+    if row.fields != s.fields {
+        let at = bsv.scan.after_end(data, row.start)
+        return fail bsv.flow.unequal(s.rows, 1 + std.bytes.count_byte(data[s.from..at], '\n'), at - begin, row.fields, s.fields)
+    }
+    c.push_fields(data, s.x, row, mut out)
+    s.start = bsv.scan.skip_newlines(data, end + 1)
+    s.rows += 1
+}
+
+pub fn run(a: bsv.args.Args) needs { std.os.Libc, std.sys.Env } fails { bsv.fault.Fault } {
+    let _ = a.char("--delimiter")?
+    let out = bsv.run.create(a.value("--output"))?
+    let sources = bsv.run.sources(a)?
+    gather(sources, 0, [], [], a.has("--pad"), out)?
+}
+
+/// Opens the inputs one by one, and goes through them once they all are.
+priv fn gather(sources: Vec<bsv.text.Source>, i: u64, texts: Vec<[u8]>, begins: Vec<(u64, u64)>, pad: bool, out: i32) needs { std.os.Libc, std.sys.Env } fails { bsv.fault.Fault } {
+    if i == sources.len() { return walk(sources, texts, begins, pad, out)? }
+    let t = sources[i].open(true)?
+    defer t.close()
+    t.load()?
+    let more = texts.clone()
+    more.push(t.data())
+    let where = begins.clone()
+    where.push((t.start, t.start_of_file()))
+    gather(sources, i + 1, more, where, pad, out)?
+}
+
+priv fn walk(sources: Vec<bsv.text.Source>, texts: Vec<[u8]>, begins: Vec<(u64, u64)>, pad: bool, out: i32) needs { std.os.Libc, std.sys.Env } fails { bsv.fault.Fault } {
+    let s = bsv.field.Style {}
+    let sides: Vec<Side> = []
+    let how: Vec<bsv.rows.Recode> = []
+    let b = std.bytes.Bytes.new()
+    for i in 0..texts.len() {
+        let from = begins[i].0
+        let side = Side { d: sources[i].d, x: bsv.scan.Index.new(), at: 0, start: 0, fields: 0, from, rows: 0, over: false }
+        side.x.next = bsv.scan.skip_newlines(texts[i], from)
+        if side.ready(texts[i]) {
+            side.fields = 1
+            while !side.d.ends_record(texts[i], side.x.base + side.x.ends[side.fields - 1].to_u64()) { side.fields += 1 }
+            if bsv.run.toggled() {
+                side.take(texts[i], bsv.rows.Recode.new(side.d, s), begins[i].1, mut b)?
+                b.clear()
+            }
+        }
+        sides.push(side)
+        how.push(bsv.rows.Recode.new(sources[i].d, s))
+    }
+    // Where the last whole record ends.
+    let from: u64 = 0
+    let wrong = try {
+        let more = true
+        while more {
+            from = b.len()
+            let done: u64 = 0
+            let any = false
+            for i in 0..sides.len() {
+                let there = sides[i].ready(texts[i])
+                if !there {
+                    done += 1
+                    if !pad { more = false }
+                }
+                if !more { break }
+                if any && (there || sides[i].fields > 0) { b.push_byte(',') }
+                if there { sides[i].take(texts[i], how[i], begins[i].1, mut b)? } else {
+                    for _ in 1..std.num.max(sides[i].fields, 1) { b.push_byte(',') }
+                }
+                any = any || sides[i].fields > 0
+            }
+            if !more || done == sides.len() {
+                b.truncate(from)
+                break
+            }
+            s.finish(from, mut b)
+            if b.len() > 1 << 17 {
+                bsv.run.write(out, b.view_of())?
+                b.clear()
+            }
+        }
+    }
+    if wrong.is_err() { b.truncate(from) }
+    bsv.run.write(out, b.view_of())?
+    wrong?
+}

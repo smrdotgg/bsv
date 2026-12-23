@@ -1,0 +1,567 @@
+/// Patterns as Rust's regex crate reads them, which xsv searches with.
+///
+/// This finds the same mistakes and complains about them in the same words. A good pattern comes
+/// out in a plainer form, for an engine that may read the rest of the syntax differently: without
+/// captures, free spacing or lazy repetition, none of which change whether something matches.
+namespace bsv.pattern
+
+/// Some characters of the pattern.
+@derive(Copy)
+priv struct Span { from: u64, to: u64 }
+
+/// What is wrong, where, and what else has to do with it.
+priv struct Wrong { why: str, at: Span, also: Option<Span> }
+
+/// What a repetition would repeat.
+@derive(Copy, Eq)
+priv enum Last { Nothing, Flags, Anchor, Repeated, Thing }
+
+priv struct Group {
+    at: Span
+    /// Where it starts in the output.
+    out: u64
+    spaced: bool
+    captures: bool
+    /// How [[Reader]] had these before the group.
+    empty: bool
+    choice: bool
+}
+
+priv struct Reader {
+    text: Vec<u32>
+    at: u64
+    out: std.bytes.Bytes
+    /// Whether white space and comments mean nothing.
+    spaced: bool
+    last: Last
+    /// Where the last thing starts in the output.
+    from: u64
+    groups: Vec<Group>
+    names: Vec<(str, Span)>
+    /// Whether this alternative does nothing at all so far.
+    empty: bool
+    /// Whether there are others.
+    choice: bool
+    /// Mistakes that only count if the syntax has none: first a property that doesn't exist, and
+    /// then an alternative that does nothing.
+    unknown: Option<Wrong>
+    hollow: bool
+}
+
+/// Something that is one thing in or outside a class.
+@derive(Copy)
+priv enum Atom {
+    Letter { c: u32, at: Span }
+    Class { at: Span }
+    Anchor { at: Span }
+}
+
+priv fn is_space(c: u32) -> bool {
+    (c >= 9 && c <= 13) || c == 0x20 || c == 0x85 || c == 0xA0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200A) || c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000
+}
+
+priv fn is_digit(c: u32) -> bool { c >= '0' && c <= '9' }
+priv fn is_letter(c: u32) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+priv fn is_hex(c: u32) -> bool { is_digit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') }
+
+priv fn is_meta(c: u32) -> bool { c < 0x80 && std.bytes.find_byte(std.bytes.of_str("\\.+*?()|[]{}^$#&-~"), 0, 18, c.to_u8()) < 18 }
+
+priv fn wrong(why: str, from: u64, to: u64) -> Wrong { Wrong { why: why.clone(), at: Span { from, to }, also: .None } }
+
+priv fn Reader.over(r: Reader) -> bool { r.at >= r.text.len() }
+
+/// The character here, or 0 at the end.
+priv fn Reader.char(r: Reader) -> u32 { if r.at < r.text.len() { r.text[r.at] } else { 0 } }
+
+/// Whether this is here.
+priv fn Reader.is(r: Reader, c: u8) -> bool { r.at < r.text.len() && r.text[r.at] == c.to_u32() }
+
+/// Goes on by a character. False at the end.
+priv fn Reader.bump(mut r: Reader) -> bool {
+    if r.at < r.text.len() { r.at += 1 }
+    r.at < r.text.len()
+}
+
+priv fn Reader.skip_space(mut r: Reader) {
+    if !r.spaced { return }
+    while r.at < r.text.len() {
+        if is_space(r.text[r.at]) { r.at += 1 } else if r.text[r.at] == '#' {
+            while r.at < r.text.len() && r.text[r.at] != '\n' { r.at += 1 }
+        } else { return }
+    }
+}
+
+/// The same, past any white space.
+priv fn Reader.bump_far(mut r: Reader) -> bool {
+    let _ = r.bump()
+    r.skip_space()
+    r.at < r.text.len()
+}
+
+priv fn Reader.bump_if(mut r: Reader, what: str) -> bool {
+    let b = std.bytes.of_str(what)
+    if r.at + b.len() > r.text.len() { return false }
+    for i in 0..b.len() { if r.text[r.at + i] != b[i].to_u32() { return false } }
+    r.at += b.len()
+    true
+}
+
+/// The character after this one that means something.
+priv fn Reader.peek_far(r: Reader) -> u32 {
+    let i = r.at + 1
+    if r.spaced {
+        let comment = false
+        while i < r.text.len() {
+            let c = r.text[i]
+            if is_space(c) && !(comment && c == '\n') {} else if !comment && c == '#' { comment = true } else if comment && c == '\n' { comment = false } else { break }
+            i += 1
+        }
+    }
+    if i < r.text.len() { r.text[i] } else { 0 }
+}
+
+priv fn Reader.push_letter(mut r: Reader, c: u32) {
+    if is_digit(c) || is_letter(c) || c >= 0x80 {
+        let _ = r.out.push_scalar(c)
+        return
+    }
+    r.out.push_str("\\x{")
+    r.out.push_hex(c.to_u64(), 2, .Lower)
+    r.out.push_byte('}')
+}
+
+/// Notes that something starts here in the output.
+priv fn Reader.begin(mut r: Reader, what: Last) {
+    r.last = what
+    r.from = r.out.len()
+    if what != .Flags { r.empty = false }
+}
+
+priv fn Reader.read(mut r: Reader) fails { Wrong } {
+    loop {
+        r.skip_space()
+        if r.over() { break }
+        let c = r.char()
+        if c == '(' { r.open()? } else if c == ')' {
+            let .Ok(g) = try { r.groups.pop()? } else { return fail wrong("unopened group", r.at, r.at + 1) }
+            r.out.push_byte(')')
+            if r.empty && r.choice { r.hollow = true }
+            r.empty = g.empty && r.empty && !g.captures
+            r.choice = g.choice
+            r.spaced = g.spaced
+            r.last = .Thing
+            r.from = g.out
+            r.at += 1
+        } else if c == '|' {
+            r.out.push_byte('|')
+            if r.empty { r.hollow = true }
+            r.empty = true
+            r.choice = true
+            r.last = .Nothing
+            r.at += 1
+        } else if c == '[' {
+            r.begin(.Thing)
+            r.class()?
+        } else if c == '?' || c == '*' || c == '+' {
+            if r.last == .Nothing || r.last == .Flags { return fail wrong("repetition operator missing expression", r.at, r.at) }
+            if r.bump() && r.is('?') { r.at += 1 }
+            r.repeat(if c == '+' { 1 } else { 0 }, if c == '?' { .Some(1) } else { .None })
+        } else if c == '{' { r.counted()? } else if c == '.' || c == '^' || c == '$' {
+            r.begin(if c == '.' { .Thing } else { .Anchor })
+            r.out.push_byte(c.to_u8())
+            r.at += 1
+        } else if c == '\\' {
+            let from = r.out.len()
+            let a = r.escape()?
+            r.empty = false
+            r.last = if a is .Anchor { .. } { .Anchor } else { .Thing }
+            r.from = from
+            if a is .Letter { c, .. } { r.push_letter(c) }
+        } else {
+            r.begin(.Thing)
+            r.push_letter(c)
+            r.at += 1
+        }
+    }
+    if !r.groups.is_empty() {
+        let at = r.groups[r.groups.len() - 1].at
+        return fail wrong("unclosed group", at.from, at.to)
+    }
+    if r.empty && r.choice { r.hollow = true }
+    if r.unknown.take() is .Some(w) { return fail w }
+}
+
+/// Repeats the last thing.
+priv fn Reader.repeat(mut r: Reader, least: u64, most: Option<u64>) {
+    let what = r.last
+    r.last = .Repeated
+    if what == .Flags { return }
+    if least == 0 && most != .Some(0) { r.empty = false }
+    if what == .Anchor {
+        // It is true or it isn't, however often that is asked.
+        if least == 0 {
+            r.out.truncate(r.from)
+            r.out.push_str("(?:)")
+        }
+        return
+    }
+    if what == .Repeated {
+        let rest = std.bytes.Bytes.from_vec(r.out.view_range(r.from, r.out.len()).to_vec())
+        r.out.truncate(r.from)
+        r.out.push_str("(?:")
+        r.out.push_bytes(rest.view_of())
+        r.out.push_byte(')')
+    }
+    if most is .Some(n) {
+        if least == 0 && n == 1 { r.out.push_byte('?') } else { r.out.push_str("{$least,$n}") }
+    } else if least == 0 { r.out.push_byte('*') } else if least == 1 { r.out.push_byte('+') } else { r.out.push_str("{$least,}") }
+}
+
+priv fn Reader.counted(mut r: Reader) fails { Wrong } {
+    let start = r.at
+    let open = "unclosed counted repetition"
+    if r.last == .Nothing { return fail wrong("repetition operator missing expression", start, start) }
+    if !r.bump_far() { return fail wrong(open, start, r.at) }
+    let least = r.decimal()?
+    let most: Option<u64> = .Some(least)
+    if r.over() { return fail wrong(open, start, r.at) }
+    if r.is(',') {
+        if !r.bump_far() { return fail wrong(open, start, r.at) }
+        most = if r.is('}') { .None } else { .Some(r.decimal()?) }
+    }
+    if !r.is('}') { return fail wrong(open, start, r.at) }
+    if r.bump_far() && r.is('?') { r.at += 1 }
+    if most is .Some(n) && n < least { return fail wrong("invalid repetition count range, the start must be <= the end", start, r.at) }
+    r.repeat(least, most)
+}
+
+priv fn Reader.decimal(mut r: Reader) -> u64 fails { Wrong } {
+    while !r.over() && is_space(r.char()) { r.at += 1 }
+    let start = r.at
+    let n: u64 = 0
+    let any = false
+    while !r.over() && is_digit(r.char()) {
+        n = std.num.min(n * 10 + (r.char() - '0').to_u64(), 1 << 40)
+        any = true
+        let _ = r.bump_far()
+    }
+    let end = r.at
+    while !r.over() && is_space(r.char()) { let _ = r.bump_far() }
+    if !any { return fail wrong("decimal literal empty", start, end) }
+    if n > 0xffff_ffff { return fail wrong("decimal literal invalid", start, end) }
+    n
+}
+
+priv fn Reader.open(mut r: Reader) fails { Wrong } {
+    let start = r.at
+    let g = Group { at: Span { from: start, to: start + 1 }, out: r.out.len(), spaced: r.spaced, captures: true, empty: r.empty, choice: r.choice }
+    r.at += 1
+    r.skip_space()
+    for p in ["?=", "?!", "?<=", "?<!"] {
+        if r.bump_if(p) { return fail wrong("look-around, including look-ahead and look-behind, is not supported", start, r.at) }
+    }
+    let inner = r.at
+    if r.bump_if("?P<") { r.name()? } else if r.bump_if("?") {
+        if r.over() { return fail wrong("unclosed group", start, start + 1) }
+        let (flags, spaced, any) = r.flags()?
+        let ends = r.is(')')
+        r.at += 1
+        if ends {
+            if !any { return fail wrong("repetition operator missing expression", inner, inner) }
+            r.begin(.Flags)
+            if !flags.is_empty() { r.out.push_str("(?$flags)") }
+            r.spaced = spaced
+            return
+        }
+        r.out.push_str("(?$flags:")
+        r.groups.push(Group { captures: false, ..g })
+        r.spaced = spaced
+        r.enter()
+        return
+    }
+    r.out.push_str("(?:")
+    r.groups.push(g)
+    r.enter()
+}
+
+/// Starts over inside a group.
+priv fn Reader.enter(mut r: Reader) {
+    r.last = .Nothing
+    r.empty = true
+    r.choice = false
+}
+
+/// The name of a group, which only has to be a good one.
+priv fn Reader.name(mut r: Reader) fails { Wrong } {
+    let open = "unclosed capture group name"
+    if r.over() { return fail wrong(open, r.at, r.at) }
+    let start = r.at
+    let name = std.bytes.Bytes.new()
+    while !r.is('>') {
+        let c = r.char()
+        if !(c == '_' || is_letter(c) || (is_digit(c) && r.at > start)) { return fail wrong("invalid capture group character", r.at, r.at + 1) }
+        name.push_byte(c.to_u8())
+        if !r.bump() { return fail wrong(open, r.at, r.at) }
+    }
+    let at = Span { from: start, to: r.at }
+    r.at += 1
+    if name.is_empty() { return fail wrong("empty capture group name", start, start) }
+    let text = bsv.fault.text_of(name.view_of())
+    for n in r.names { if n.0 == text { return fail Wrong { why: "duplicate capture group name", at, also: .Some(n.1) } } }
+    r.names.push((text, at))
+}
+
+/// Flags up to `:` or `)`: those that matter, whether white space counts, and if there are any.
+priv fn Reader.flags(mut r: Reader) -> (str, bool, bool) fails { Wrong } {
+    let on = std.bytes.Bytes.new()
+    let off = std.bytes.Bytes.new()
+    let spaced = r.spaced
+    let seen: Vec<(u32, Span)> = []
+    let negated = false
+    while !r.is(':') && !r.is(')') {
+        let c = r.char()
+        let at = Span { from: r.at, to: r.at + 1 }
+        if c != '-' && !(c == 'i' || c == 'm' || c == 's' || c == 'U' || c == 'u' || c == 'x') { return fail wrong("unrecognized flag", at.from, at.to) }
+        for s in seen { if s.0 == c { return fail Wrong { why: if c == '-' { "flag negation operator repeated" } else { "duplicate flag" }, at, also: .Some(s.1) } } }
+        seen.push((c, at))
+        if c == '-' { negated = true } else if c == 'x' { spaced = !negated } else if c != 'U' {
+            if negated { off.push_byte(c.to_u8()) } else { on.push_byte(c.to_u8()) }
+        }
+        if !r.bump() { return fail wrong("expected flag but got end of regex", r.at, r.at) }
+    }
+    if r.text[r.at - 1] == '-' { return fail wrong("dangling flag negation operator", r.at - 1, r.at) }
+    if !off.is_empty() {
+        on.push_byte('-')
+        on.push_bytes(off.view_of())
+    }
+    (bsv.fault.text_of(on.view_of()), spaced, !seen.is_empty())
+}
+
+/// What a backslash starts. Classes and anchors are written out, and letters aren't.
+priv fn Reader.escape(mut r: Reader) -> Atom fails { Wrong } {
+    let start = r.at
+    let cut = "incomplete escape sequence, reached end of pattern prematurely"
+    if !r.bump() { return fail wrong(cut, start, r.at) }
+    let c = r.char()
+    if is_digit(c) { return fail wrong("backreferences are not supported", start, r.at + 1) }
+    if c == 'x' || c == 'u' || c == 'U' {
+        let n: u64 = if c == 'x' { 2 } else if c == 'u' { 4 } else { 8 }
+        if !r.bump_far() { return fail wrong(cut, r.at, r.at) }
+        let code = if r.is('{') { r.hex_in_braces()? } else { r.hex(n)? }
+        return .Letter { c: code, at: Span { from: start, to: r.at } }
+    }
+    if c == 'p' || c == 'P' {
+        if !r.bump_far() { return fail wrong(cut, r.at, r.at) }
+        let name = std.bytes.Bytes.new()
+        if r.is('{') {
+            while r.bump_far() && !r.is('}') { let _ = name.push_scalar(r.char()) }
+            if r.over() { return fail wrong(cut, r.at, r.at) }
+            r.at += 1
+        } else {
+            let _ = name.push_scalar(r.char())
+            let _ = r.bump_far()
+        }
+        let text = "\\${if c == 'p' { "p" } else { "P" }}{${bsv.fault.text_of(name.view_of())}}"
+        // Which properties there are is for the engine to say.
+        if r.unknown.is_none() && try { regex.analyze_runtime(text)? } is .Err(_) { r.unknown = .Some(wrong("Unicode property not found", start, r.at)) }
+        r.out.push_str(text)
+        return .Class { at: Span { from: start, to: r.at } }
+    }
+    let _ = r.bump()
+    let at = Span { from: start, to: r.at }
+    if c == 'd' || c == 's' || c == 'w' || c == 'D' || c == 'S' || c == 'W' {
+        r.out.push_byte('\\')
+        r.out.push_byte(c.to_u8())
+        return .Class { at }
+    }
+    if is_meta(c) { return .Letter { c, at } }
+    let special: u32 = if c == 'a' { 7 } else if c == 'f' { 12 } else if c == 't' { 9 } else if c == 'n' { 10 } else if c == 'r' { 13 } else if c == 'v' { 11 } else if c == ' ' && r.spaced { 32 } else { 0 }
+    if special != 0 { return .Letter { c: special, at } }
+    if c == 'A' || c == 'z' || c == 'b' || c == 'B' {
+        r.out.push_byte('\\')
+        r.out.push_byte(c.to_u8())
+        return .Anchor { at }
+    }
+    fail wrong("unrecognized escape sequence", at.from, at.to)
+}
+
+priv fn value_of(c: u32) -> u64 { (if is_digit(c) { c - '0' } else if c >= 'a' { c - 'a' + 10 } else { c - 'A' + 10 }).to_u64() }
+
+priv fn scalar(n: u64, from: u64, to: u64) -> u32 fails { Wrong } {
+    if n > 0x10_ffff || (n >= 0xd800 && n < 0xe000) { return fail wrong("hexadecimal literal is not a Unicode scalar value", from, to) }
+    n.to_u32()
+}
+
+priv fn Reader.hex(mut r: Reader, digits: u64) -> u32 fails { Wrong } {
+    let start = r.at
+    let n: u64 = 0
+    for i in 0..digits {
+        if i > 0 && !r.bump_far() { return fail wrong("incomplete escape sequence, reached end of pattern prematurely", r.at, r.at) }
+        if !is_hex(r.char()) { return fail wrong("invalid hexadecimal digit", r.at, r.at + 1) }
+        n = n * 16 + value_of(r.char())
+    }
+    let _ = r.bump_far()
+    scalar(n, start, r.at)?
+}
+
+priv fn Reader.hex_in_braces(mut r: Reader) -> u32 fails { Wrong } {
+    let brace = r.at
+    let n: u64 = 0
+    let any = false
+    while r.bump_far() && !r.is('}') {
+        if !is_hex(r.char()) { return fail wrong("invalid hexadecimal digit", r.at, r.at + 1) }
+        n = std.num.min(n * 16 + value_of(r.char()), 1 << 40)
+        any = true
+    }
+    if r.over() { return fail wrong("incomplete escape sequence, reached end of pattern prematurely", brace, r.at) }
+    let end = r.at
+    let _ = r.bump_far()
+    if !any { return fail wrong("hexadecimal literal empty", brace, r.at) }
+    scalar(n, brace + 1, end)?
+}
+
+/// A class in brackets, with any that are in it.
+priv fn Reader.class(mut r: Reader) fails { Wrong } {
+    let opens: Vec<Span> = []
+    loop {
+        r.skip_space()
+        if r.over() { return fail unclosed(opens) }
+        let c = r.char()
+        if c == '[' {
+            if !opens.is_empty() && r.named_class() { continue }
+            opens.push(r.class_start()?)
+        } else if c == ']' {
+            r.out.push_byte(']')
+            let _ = try { opens.pop()? }
+            r.at += 1
+            if opens.is_empty() { return }
+        } else if r.bump_if("&&") { r.out.push_str("&&") } else if r.bump_if("--") { r.out.push_str("--") } else if r.bump_if("~~") { r.out.push_str("~~") } else { r.range(opens)? }
+    }
+}
+
+priv fn unclosed(opens: Vec<Span>) -> Wrong {
+    let at = opens[opens.len() - 1]
+    wrong("unclosed character class", at.from, at.to)
+}
+
+/// The opening bracket, and what can only come right after it.
+priv fn Reader.class_start(mut r: Reader) -> Span fails { Wrong } {
+    let start = r.at
+    let open = "unclosed character class"
+    r.out.push_byte('[')
+    if !r.bump_far() { return fail wrong(open, start, r.at) }
+    if r.is('^') {
+        r.out.push_byte('^')
+        if !r.bump_far() { return fail wrong(open, start, r.at) }
+    }
+    let any = false
+    while r.is('-') {
+        r.push_letter('-')
+        any = true
+        if !r.bump_far() { return fail wrong(open, start, r.at) }
+    }
+    if !any && r.is(']') {
+        r.push_letter(']')
+        if !r.bump_far() { return fail wrong(open, start, r.at) }
+    }
+    Span { from: start, to: r.at }
+}
+
+/// A class such as `[:alpha:]`. Anything that looks different is a class in a class.
+priv fn Reader.named_class(mut r: Reader) -> bool {
+    for name in ["alnum", "alpha", "ascii", "blank", "cntrl", "digit", "graph", "lower", "print", "punct", "space", "upper", "word", "xdigit"] {
+        for no in ["", "^"] {
+            let text = "[:$no$name:]"
+            if r.bump_if(text) {
+                r.out.push_str(text)
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// One thing in a class.
+priv fn Reader.item(mut r: Reader) -> Atom fails { Wrong } {
+    if r.is('\\') { return r.escape()? }
+    let c = r.char()
+    r.at += 1
+    .Letter { c, at: Span { from: r.at - 1, to: r.at } }
+}
+
+/// One thing in a class, or everything between two letters.
+priv fn Reader.range(mut r: Reader, opens: Vec<Span>) fails { Wrong } {
+    let one = r.item()?
+    r.skip_space()
+    if r.over() { return fail unclosed(opens) }
+    let next = r.peek_far()
+    if !r.is('-') || next == ']' || next == '-' {
+        match one {
+            .Letter { c, .. } => r.push_letter(c)
+            .Class { .. } => {}
+            .Anchor { at } => return fail wrong("invalid escape sequence found in character class", at.from, at.to)
+        }
+        return
+    }
+    if !r.bump_far() { return fail unclosed(opens) }
+    let other = r.item()?
+    let bad = "invalid range boundary, must be a literal"
+    match one {
+        .Letter { c: a, at: from } => match other {
+            .Letter { c: b, at: to } => {
+                if a > b { return fail wrong("invalid character class range, the start must be <= the end", from.from, to.to) }
+                r.push_letter(a)
+                r.out.push_byte('-')
+                r.push_letter(b)
+            }
+            .Class { at } | .Anchor { at } => return fail wrong(bad, at.from, at.to)
+        }
+        .Class { at } | .Anchor { at } => return fail wrong(bad, at.from, at.to)
+    }
+}
+
+/// The frame Rust puts around it.
+priv fn framed(text: str) -> bsv.fault.Fault {
+    let line = "~".repeat(79)
+    bsv.fault.bad("Syntax(\n$line\n$text\n$line\n)")
+}
+
+/// How Rust shows what is wrong with a pattern.
+priv fn show(text: str, w: Wrong) -> bsv.fault.Fault {
+    let marks: Vec<Span> = []
+    // What came before has to do with what is wrong.
+    if w.also is .Some(s) { marks.push(s) }
+    marks.push(w.at)
+    let notes = std.bytes.Bytes.new()
+    for m in marks {
+        while notes.len() < m.from { notes.push_byte(' ') }
+        for _ in 0..std.num.max(m.to - m.from, 1) { notes.push_byte('^') }
+    }
+    framed("regex parse error:\n    $text\n    ${bsv.fault.text_of(notes.view_of())}\nerror: ${w.why}")
+}
+
+/// Reads a pattern and gives one that means the same and is easier to read.
+pub fn plain(pattern: str) -> str fails { bsv.fault.Fault } {
+    let text: Vec<u32> = []
+    let b = std.bytes.of_str(pattern)
+    let i: u64 = 0
+    while i < b.len() {
+        let (c, n) = bsv.width.decode(b, i)
+        text.push(c)
+        i += n
+    }
+    let r = Reader { text, at: 0, out: std.bytes.Bytes.new(), spaced: false, last: .Nothing, from: 0, groups: [], names: [], empty: true, choice: false, unknown: .None, hollow: false }
+    if try { r.read()? } is .Err(w) { return fail show(pattern, w) }
+    if r.hollow { return fail framed("alternations cannot currently contain empty sub-expressions") }
+    bsv.fault.text_of(r.out.view_of())
+}
+
+/// Compiles a pattern.
+pub fn compile(pattern: str, fold: bool) -> regex.Matcher fails { bsv.fault.Fault } {
+    let good = plain(pattern)?
+    match try { regex.Matcher.compile(if fold { "(?i)$good" } else { good.clone() }, budget: .Runtime)? } {
+        .Ok(m) => m
+        // It is a pattern, so it can only be too much of one.
+        .Err(_) => return fail bsv.fault.bad("CompiledTooBig(10485760)")
+    }
+}

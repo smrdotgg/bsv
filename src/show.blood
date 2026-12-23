@@ -1,0 +1,149 @@
+/// `flatten` and `table`, which are for reading rather than for other programs.
+namespace bsv.show
+
+struct Flatten {
+    d: bsv.scan.Dialect
+    /// What to call each field.
+    names: Vec<std.bytes.Bytes>
+    most: Option<u64>
+    separator: std.bytes.Bytes
+    /// Whether every record can be lined up on its own.
+    apart: bool
+}
+
+struct State { x: bsv.scan.Index, tabs: bsv.tabs.Tabs, line: std.bytes.Bytes, room: std.bytes.Bytes, any: bool }
+
+priv fn state_of(least: u64, gap: u64) -> State {
+    State { x: bsv.scan.Index.new(), tabs: bsv.tabs.Tabs.new(least, gap), line: std.bytes.Bytes.new(), room: std.bytes.Bytes.new(), any: false }
+}
+
+impl bsv.flow.Job<State> for Flatten {
+    fn state(j: Flatten) -> State { state_of(2, 2) }
+    fn work(j: Flatten, mut s: State, data: [u8], c: bsv.flow.Chunk, mut p: bsv.flow.Part) -> bsv.flow.Done {
+        if c.first { s.any = false } else if j.apart { s.any = true }
+        let done = bsv.flow.windows(j.d, j.names.len(), data, c, mut s.x) { x =>
+            bsv.rows.each(j.d, data, x, j.names.len()) { r =>
+                s.line.clear()
+                if s.any { j.separate(mut s.line) }
+                s.any = true
+                for k in 0..r.fields {
+                    s.line.push_bytes(j.names[k].view_of())
+                    s.line.push_byte('\t')
+                    let (a, b) = r.span(x, k)
+                    bsv.field.push_short(bsv.field.text(j.d, data[a..b], mut s.room), j.most, mut s.line)
+                    s.line.push_byte('\n')
+                }
+                s.tabs.push(s.line.view_of(), mut p.out)
+                if j.apart { s.tabs.flush(mut p.out) }
+            }
+        }
+        if done.odd.is_some() && s.any {
+            s.line.clear()
+            j.separate(mut s.line)
+            s.tabs.push(s.line.view_of(), mut p.out)
+        }
+        done
+    }
+    fn keep(j: Flatten, mut p: bsv.flow.Part) {}
+}
+
+priv fn Flatten.separate(j: Flatten, mut out: std.bytes.Bytes) {
+    if j.separator.is_empty() { return }
+    out.push_bytes(j.separator.view_of())
+    out.push_byte('\n')
+}
+
+pub fn flatten(a: bsv.args.Args) needs { std.os.Libc, std.tasks.Tasks, std.sys.Env } fails { bsv.fault.Fault } {
+    let most = a.number("--condense")?
+    let t = bsv.text.Source.new(a.word("<input>"), a.char("--delimiter")?).open(true)?
+    defer t.close()
+    let bare = bsv.run.no_headers(a)
+    let x = bsv.scan.Index.new()
+    let .Some(h) = t.head(mut x)? else { return }
+    let names = if bare { Vec.from_fn(h.fields.len()) { i => std.bytes.Bytes.from_vec(std.bytes.of_str("$i")) } } else { h.fields.clone() }
+    let separator = a.value("--separator") ?? std.bytes.Bytes.new()
+    let apart = !separator.is_empty() && !separator.view_of().any { c => c == '\t' || c == '\n' }
+    let p = bsv.flow.Plan.new(t, h, bare)
+    if !apart { p.workers = 1 }
+    let done: bsv.flow.Outcome<State> = bsv.flow.run(t, p, Flatten { d: t.d, names, most, separator, apart })?
+    let rest = std.bytes.Bytes.new()
+    if !apart { done.states[0].tabs.flush(mut rest) }
+    bsv.run.write(1, rest.view_of())?
+}
+
+/// How much xsv collects before it lines up what it has, wherever that ends.
+const BATCH: u64 = 32 * 1024
+
+struct Table { c: bsv.rows.Recode, most: Option<u64>, least: u64, gap: u64, fields: u64 }
+
+impl bsv.flow.Job<State> for Table {
+    fn state(j: Table) -> State { state_of(j.least, j.gap) }
+    fn work(j: Table, mut s: State, data: [u8], c: bsv.flow.Chunk, mut p: bsv.flow.Part) -> bsv.flow.Done {
+        let short = std.bytes.Bytes.new()
+        let done = bsv.flow.windows(j.c.d, j.fields, data, c, mut s.x) { x =>
+            bsv.rows.each(j.c.d, data, x, j.fields) { r =>
+                let from = s.line.len()
+                for k in 0..r.fields {
+                    if k > 0 { s.line.push_byte('\t') }
+                    let (a, b) = r.span(x, k)
+                    short.clear()
+                    bsv.field.push_short(bsv.field.text(j.c.d, data[a..b], mut s.room), j.most, mut short)
+                    j.c.s.push(short.view_of(), mut s.line)
+                }
+                j.c.s.finish(from, mut s.line)
+                line_up(mut s.line, mut s.tabs, mut p.out)
+            }
+        }
+        if done.odd.is_some() { end_table(mut s, mut p.out) }
+        done
+    }
+    fn keep(j: Table, mut p: bsv.flow.Part) {}
+}
+
+/// Lines up full batches.
+priv fn line_up(mut text: std.bytes.Bytes, mut tabs: bsv.tabs.Tabs, mut out: std.bytes.Bytes) {
+    let from: u64 = 0
+    while text.len() - from > BATCH {
+        let to = from + BATCH
+        // A doubled quote stays in one piece.
+        if splits_quote(text.view_of(), to) { to -= 1 }
+        tabs.push(text.view_range(from, to), mut out)
+        tabs.flush(mut out)
+        from = to
+    }
+    if from > 0 { text.consume(from) }
+}
+
+priv fn end_table(mut s: State, mut out: std.bytes.Bytes) {
+    s.tabs.push(s.line.view_of(), mut out)
+    s.tabs.flush(mut out)
+    s.line.clear()
+}
+
+/// Whether `at` is between two quotes that stand for one.
+priv fn splits_quote(d: [u8], at: u64) -> bool {
+    if d[at] != '"' || d[at - 1] != '"' { return false }
+    // Every field before starts after a tab or newline, and quotes inside come in pairs.
+    let from = at - 1
+    while from > 0 && d[from - 1] == '"' { from -= 1 }
+    let opens = from == 0 || d[from - 1] == '\t' || d[from - 1] == '\n'
+    (at - from - if opens { 1 } else { 0 }) % 2 == 1
+}
+
+pub fn table(a: bsv.args.Args) needs { std.os.Libc, std.tasks.Tasks, std.sys.Env } fails { bsv.fault.Fault } {
+    let least = a.number("--width")? ?? 0
+    let gap = a.number("--pad")? ?? 0
+    let src = bsv.text.Source.new(a.word("<input>"), a.char("--delimiter")?)
+    let most = a.number("--condense")?
+    let out = bsv.run.create(a.value("--output"))?
+    let t = src.open(true)?
+    defer t.close()
+    let x = bsv.scan.Index.new()
+    let .Some(h) = t.head(mut x)? else { return }
+    let p = bsv.flow.Plan { out, workers: 1, ..bsv.flow.Plan.new(t, h, !bsv.run.toggled()) }
+    let c = bsv.rows.Recode.new(t.d, bsv.field.Style { delim: '\t' })
+    let done: bsv.flow.Outcome<State> = bsv.flow.run(t, p, Table { c, most, least, gap, fields: p.fields })?
+    let rest = std.bytes.Bytes.new()
+    end_table(mut done.states[0], mut rest)
+    bsv.run.write(out, rest.view_of())?
+}

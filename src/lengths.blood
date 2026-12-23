@@ -1,0 +1,69 @@
+/// `fixlengths`: records made longer or shorter until all have as many fields.
+namespace bsv.lengths
+
+/// Finds the longest record, not counting empty fields at the end.
+struct Longest { d: bsv.scan.Dialect, most: std.sync.Atomic<u64> }
+
+impl bsv.flow.Job<bsv.scan.Index> for Longest {
+    fn state(j: Longest) -> bsv.scan.Index { bsv.scan.Index.new() }
+    fn work(j: Longest, mut s: bsv.scan.Index, data: [u8], c: bsv.flow.Chunk, mut p: bsv.flow.Part) -> bsv.flow.Done {
+        bsv.flow.windows(j.d, 0, data, c, mut s) { x =>
+            bsv.rows.each(j.d, data, x, 0) { r =>
+                let n = r.fields
+                while n > std.num.max(p.count, 1) {
+                    let (from, to) = r.span(x, n - 1)
+                    if !bsv.field.is_empty(j.d, data[from..to]) { break }
+                    n -= 1
+                }
+                p.count = std.num.max(p.count, n)
+            }
+        }
+    }
+    fn keep(j: Longest, mut p: bsv.flow.Part) { if p.count > j.most.load(.Relaxed) { j.most.store(p.count, .Relaxed) } }
+}
+
+struct Fix { c: bsv.rows.Recode, length: u64 }
+
+impl bsv.flow.Job<bsv.scan.Index> for Fix {
+    fn state(j: Fix) -> bsv.scan.Index { bsv.scan.Index.new() }
+    fn work(j: Fix, mut s: bsv.scan.Index, data: [u8], c: bsv.flow.Chunk, mut p: bsv.flow.Part) -> bsv.flow.Done {
+        bsv.flow.windows(j.c.d, 0, data, c, mut s) { x =>
+            bsv.rows.each(j.c.d, data, x, 0) { r =>
+                let from = p.out.len()
+                for k in 0..j.length {
+                    if k > 0 { p.out.push_byte(j.c.s.delim) }
+                    if k < r.fields {
+                        let (a, b) = r.span(x, k)
+                        j.c.push(data[a..b], !x.quotes, mut p.out)
+                    }
+                }
+                j.c.s.finish(from, mut p.out)
+            }
+        }
+    }
+    fn keep(j: Fix, mut p: bsv.flow.Part) {}
+}
+
+pub fn run(a: bsv.args.Args) needs { std.os.Libc, std.tasks.Tasks, std.sys.Env } fails { bsv.fault.Fault } {
+    let given = a.number("--length")?
+    let src = bsv.text.Source.new(a.word("<input>"), a.char("--delimiter")?)
+    let bare = !bsv.run.toggled()
+    if given is .Some(n) && n == 0 { return fail bsv.fault.bad("Length must be greater than 0.") }
+    if given.is_none() && src.path.is_none() { return fail bsv.fault.bad("<stdin> cannot be used in this command. Please specify a file path.") }
+    let t = src.open(true)?
+    defer t.close()
+    let x = bsv.scan.Index.new()
+    let length = given ?? 0
+    if given.is_none() {
+        t.load()?
+        if t.head(mut x)? is .Some(h) {
+            let j = Longest { d: t.d, most: std.sync.Atomic.new(0u64) }
+            let _: bsv.flow.Outcome<bsv.scan.Index> = bsv.flow.run(t, bsv.flow.Plan { fields: 0, ..bsv.flow.Plan.new(t, h, bare) }, j)?
+            length = j.most.load(.Relaxed)
+        }
+    }
+    let out = bsv.run.output(a, mut t)?
+    let .Some(h) = t.head(mut x)? else { return }
+    let p = bsv.flow.Plan { out, fields: 0, ..bsv.flow.Plan.new(t, h, bare) }
+    let _: bsv.flow.Outcome<bsv.scan.Index> = bsv.flow.run(t, p, Fix { c: bsv.rows.Recode.new(t.d, bsv.field.Style {}), length })?
+}

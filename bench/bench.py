@@ -6,8 +6,8 @@ usage: bench/bench.py BSV --rivals DIR [--runs N] [--scale X] [--only TEXT]... [
 DIR is what rivals.sh makes. Programs take turns, output goes to /dev/null, and inputs are in the
 page cache. bsv first has to print the same bytes as xsv. The figures are medians.
 
-"xsv, index" and "qsv, index" have an index of the input, which they need to use more than one core.
-Making it isn't timed. bsv never gets one. xan's help says to put the smaller table first in a join,
+"xsv, index", "dsv, index" and "qsv, index" have an index of the input, which they need to use more
+than one core. Making it isn't timed. bsv never gets one. dsv is a fork of xsv with the same commands. xan's help says to put the smaller table first in a join,
 so it does.
 """
 import argparse
@@ -32,22 +32,22 @@ LIMIT = 150
 # {0} is the first input and {1} the second.
 CASES = [
     ("Count records", ["orders"], True, {
-        "xsv": "count {0}", "qsv": "count {0}", "xan": "count -p {0}", "zsv": "count --parallel {0}", "csvtk": "nrow {0}", "wc": "-l {0}"}),
+        "xsv": "count {0}", "qsv": "count {0}", "xan": "count -p {0}", "zsv": "count --parser fast --parallel {0}", "csvtk": "nrow {0}", "wc": "-l {0}"}),
     ("Count records with quotes", ["reviews"], True, {
-        "xsv": "count {0}", "qsv": "count {0}", "xan": "count -p {0}", "zsv": "count --parallel {0}", "csvtk": "nrow {0}"}),
+        "xsv": "count {0}", "qsv": "count {0}", "xan": "count -p {0}", "zsv": "count --parser fast --parallel {0}", "csvtk": "nrow {0}"}),
     ("Select two columns", ["orders"], True, {
-        "xsv": "select city,amount {0}", "qsv": "select city,amount {0}", "xan": "select city,amount {0}", "zsv": "select -W --parallel {0} -- city amount",
+        "xsv": "select city,amount {0}", "qsv": "select city,amount {0}", "xan": "select city,amount {0}", "zsv": "select --parser fast -W --parallel {0} -- city amount",
         "csvtk": "cut -f city,amount {0}", "cut": "-d, -f5,8 {0}"}),
     ("Reorder all columns", ["orders"], True, {
         "xsv": "select 12-1 {0}", "qsv": "select 12-1 {0}", "xan": "select 11:0 {0}", "csvtk": "cut -f 12,11,10,9,8,7,6,5,4,3,2,1 {0}"}),
     ("Select from quoted text", ["reviews"], True, {
-        "xsv": "select id,text {0}", "qsv": "select id,text {0}", "xan": "select id,text {0}", "zsv": "select -W --parallel {0} -- id text", "csvtk": "cut -f id,text {0}"}),
+        "xsv": "select id,text {0}", "qsv": "select id,text {0}", "xan": "select id,text {0}", "zsv": "select --parser fast -W --parallel {0} -- id text", "csvtk": "cut -f id,text {0}"}),
     ("Commas to tabs", ["orders"], True, {
-        "xsv": "fmt -t \t {0}", "qsv": "fmt -t \t {0}", "xan": "fmt -t \t {0}", "zsv": "2tsv {0}", "csvtk": "csv2tab {0}", "tr": ", \t"}),
+        "xsv": "fmt -t \t {0}", "qsv": "fmt -t \t {0}", "xan": "fmt -t \t {0}", "zsv": "2tsv --parser fast {0}", "csvtk": "csv2tab {0}", "tr": ", \t"}),
     ("Search a column", ["orders"], True, {
         "xsv": "search -s city ^San {0}", "qsv": "search -s city ^San {0}", "qsv, index": "search -s city ^San {0}", "xan": "search -p -s city -r ^San {0}", "csvtk": "grep -f city -r -p ^San {0}"}),
     ("Search everywhere", ["reviews"], True, {
-        "xsv": "search refund {0}", "qsv": "search refund {0}", "qsv, index": "search refund {0}", "xan": "search -p refund {0}", "zsv": "select -W --parallel -s refund {0}"}),
+        "xsv": "search refund {0}", "qsv": "search refund {0}", "qsv, index": "search refund {0}", "xan": "search -p refund {0}", "zsv": "select --parser fast -W --parallel -s refund {0}"}),
     ("Frequencies of one column", ["orders"], True, {
         "xsv": "frequency -s city {0}", "xsv, index": "frequency -s city {0}", "qsv": "frequency -s city {0}", "qsv, index": "frequency -s city {0}", "xan": "freq -p -s city {0}", "csvtk": "freq -f city -nr {0}"}),
     ("Frequencies of all columns", ["orders"], False, {
@@ -69,6 +69,7 @@ CASES = [
     ("Align in a table", ["customers"], True, {
         "xsv": "table {0}", "qsv": "table {0}", "csvtk": "pretty {0}"}),
 ]
+for *_, told in CASES: told.update({t.replace("xsv", "dsv"): line for t, line in told.items() if t.startswith("xsv")})
 
 
 def words(r, n, low, high):
@@ -222,7 +223,7 @@ def main():
     a.add_argument("--json")
     o = a.parse_args()
     programs = {"bsv": os.path.abspath(o.bsv), "wc": shutil.which("wc"), "cut": shutil.which("cut"), "tr": shutil.which("tr")}
-    for t in ("xsv", "qsv", "xan", "zsv", "csvtk"):
+    for t in ("xsv", "dsv", "qsv", "xan", "zsv", "csvtk"):
         path = os.path.join(os.path.abspath(o.rivals), t)
         if os.path.exists(path): programs[t] = path
     m = machine()

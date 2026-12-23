@@ -1,5 +1,5 @@
 #!/bin/sh
-# Gets the programs that bench.py compares with: their latest releases, and xsv from its source.
+# Gets the programs that bench.py compares with: their latest releases, and xsv and dsv from source.
 #
 #   bench/rivals.sh DIR
 set -eu
@@ -51,6 +51,12 @@ if [ ! -x "$dir/xsv" ]; then
     cp "$dir/.build/xsv" "$dir/xsv"
     rm -rf "$dir/.build"
 fi
-for p in xsv qsv xan zsv csvtk; do
+if [ ! -x "$dir/dsv" ]; then
+    # Without Parquet, which has nothing to do with this and takes long to build.
+    cargo install dsv --version 0.13.2 --locked --no-default-features --root "$dir/.dsv"
+    cp "$dir/.dsv/bin/dsv" "$dir/dsv"
+    rm -rf "$dir/.dsv"
+fi
+for p in xsv dsv qsv xan zsv csvtk; do
     [ ! -x "$dir/$p" ] || printf '%s: %s\n' "$p" "$("$dir/$p" $([ $p = csvtk ] || [ $p = zsv ] && echo version || echo --version) 2>/dev/null | head -1)"
 done

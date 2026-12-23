@@ -6,6 +6,8 @@ struct Rewrite {
     fields: u64
     /// The columns to write, as the first and last of each stretch, or none for all.
     columns: Option<Vec<(u64, u64)>>
+    /// How many of those a column can be in.
+    often: u64 = 0
 }
 
 /// Puts columns that follow each other together.
@@ -23,6 +25,7 @@ impl bsv.flow.Job<bsv.scan.Index> for Rewrite {
     fn work(j: Rewrite, mut s: bsv.scan.Index, data: [u8], c: bsv.flow.Chunk, mut p: bsv.flow.Part) -> bsv.flow.Done {
         bsv.flow.windows(j.c.d, j.fields, data, c, mut s) { x =>
             if j.columns is .Some(columns) {
+                if j.c.push_columns(data, x, j.fields, columns, j.often, mut p.out) { return }
                 bsv.rows.each(j.c.d, data, x, j.fields) { r => j.push_some(data, x, r, columns, mut p.out) }
             } else if c.stays && p.out.is_empty() && (p.to == p.from || p.to == x.base) && j.c.keeps(data, x) {
                 // Straight from the input.
@@ -71,7 +74,13 @@ pub fn select(a: bsv.args.Args) needs { std.os.Libc, std.tasks.Tasks, std.sys.En
     if !bare { bsv.run.put(out, s, chosen.map { k => h.fields[k].clone() })? }
     if h.fields.is_empty() { return }
     let p = bsv.flow.Plan { out, ..bsv.flow.Plan.new(t, h, bare) }
-    let _ = bsv.flow.run(t, p, Rewrite { c: bsv.rows.Recode.new(t.d, s), fields: p.fields, columns: .Some(stretches(chosen)) })?
+    let times: Vec<u64> = Vec.filled(h.fields.len(), 0u64)
+    let often: u64 = 0
+    for k in chosen {
+        times[k] += 1
+        often = std.num.max(often, times[k])
+    }
+    let _ = bsv.flow.run(t, p, Rewrite { c: bsv.rows.Recode.new(t.d, s), fields: p.fields, columns: .Some(stretches(chosen)), often })?
 }
 
 /// Writes all records of a plan.

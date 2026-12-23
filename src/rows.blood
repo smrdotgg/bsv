@@ -211,6 +211,48 @@ pub fn Recode.push_all(c: Recode, data: [u8], x: bsv.scan.Index, n: u64, mut out
     c.close(data, mut s, mut out)
 }
 
+/// Appends some columns of all records of `x`, which have `n` fields each. `columns` has the first
+/// and last of each stretch, and no column is in more than `often` of them. False if this way only
+/// works for simpler records.
+///
+/// Every field is copied 32 bytes at a time, with whatever comes after it. What comes next is
+/// written over that.
+@overflow(wrap)
+pub fn Recode.push_columns(c: Recode, data: [u8], x: bsv.scan.Index, n: u64, columns: Vec<(u64, u64)>, often: u64, mut out: std.bytes.Bytes) -> bool {
+    if !c.same || c.s.crlf || x.quotes || n == 0 || columns.is_empty() || x.next + 32 > data.len() { return false }
+    let from = out.len()
+    let most = (x.next - x.base) * often + x.rows * (columns.len() + 2) + 32
+    out.resize(from + most, 0)
+    let to = out.slice_mut(from, from + most)
+    let at: u64 = 0
+    let start = x.base
+    for i in 0..x.rows {
+        let begin = at
+        for (k, last) in columns {
+            let a = if k == 0 { start } else { x.base + x.ends[i * n + k - 1].to_u64() + 1 }
+            let len = x.base + x.ends[i * n + last].to_u64() - a
+            std.simd.u8x32.store(std.simd.u8x32.load(data, a), mut to, at)
+            let done: u64 = 32
+            while done < len {
+                std.simd.u8x32.store(std.simd.u8x32.load(data, a + done), mut to, at + done)
+                done += 32
+            }
+            at += len + 1
+            to[at - 1] = c.s.delim
+        }
+        if at == begin + 1 {
+            // A record with nothing in it.
+            to[begin] = c.s.quote
+            to[begin + 1] = c.s.quote
+            at += 2
+        }
+        to[at - 1] = c.s.end
+        start = bsv.scan.skip_newlines(data, x.base + x.ends[i * n + n - 1].to_u64() + 1)
+    }
+    out.truncate(from + at)
+    true
+}
+
 /// Appends text without quotes but with another delimiter. False if more has to change than that.
 @overflow(wrap)
 priv fn Recode.push_swapped(c: Recode, text: [u8], rows: u64, mut out: std.bytes.Bytes) -> bool {

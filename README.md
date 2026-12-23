@@ -10,7 +10,7 @@ On Linux (x64, arm64) and macOS 15 or later (Apple silicon):
 curl -fsSL https://raw.githubusercontent.com/smrdotgg/bsv/main/install.sh | sh
 ```
 
-This puts one file, `bsv`, in `~/.local/bin`. Run it again to update. Set `BSV_DIR` to put it elsewhere, or `BSV_VERSION` to get a certain version. The archives and their checksums are on the [releases page](https://github.com/smrdotgg/bsv/releases). Linux needs glibc 2.34 or later: Ubuntu 22.04, Debian 12, Fedora 35, RHEL 9, Amazon Linux 2023. There is no build for Intel Macs, Alpine or Windows.
+This puts one file, `bsv`, in `~/.local/bin`. Run it again to update. Set `BSV_DIR` to put it elsewhere, or `BSV_VERSION` to get a certain version. The archives and their checksums are on the [releases page](https://github.com/smrdotgg/bsv/releases). Linux needs glibc 2.34 or later: Ubuntu 22.04, Debian 12, Fedora 35, RHEL 9, Amazon Linux 2023. Processors without AVX2 get a build of their own. There is no build for Intel Macs, Alpine or Windows.
 
 Use it as you would `xsv`:
 
@@ -36,7 +36,7 @@ How many times as fast as xsv, on 4 x64 cores with half a gigabyte of CSV. Longe
   <img alt="How many times as fast as xsv bsv and the fastest of the others are, for 13 tasks" src="bench/results/chart-light.svg">
 </picture>
 
-The same machine with all programs. bsv's time is in seconds, and the others take that many times as long:
+All programs on Linux x64. bsv's time is in seconds, and the others take that many times as long:
 
 <!-- programs: bench/report.py -->
 
@@ -51,6 +51,7 @@ The program that comes closest on each machine, and how many times as long as bs
 <!-- end of machines -->
 
 - GitHub's runners do this, so you can [run it yourself](.github/workflows/bench.yml). x64 and arm64 have 4 cores and the Mac has 3. Figures are medians of 5 runs, with the inputs in memory.
+- All programs do a task on the same machine, but not every task is done on the same one, and GitHub has several kinds. So compare programs, not tasks.
 - xsv 0.13.0, [dsv](https://github.com/ssmurfgg04-gif/dsv) 0.13.2, [qsv](https://github.com/dathere/qsv) 30.0.0, [xan](https://github.com/medialab/xan) 0.61.0, [zsv](https://github.com/liquidaty/zsv) 1.4.4, [csvtk](https://github.com/shenwei356/csvtk) 0.39.0, and the `wc`, `cut` and `tr` of the system. All use every core where they can, and zsv its fast parser.
 - "qsv, index" has an index of the file, which it needs to use all cores. For xsv and dsv it is the better of with and without. Making the index isn't counted. bsv doesn't need one.
 - qsv's joins are the better of `join` and `joinp`.

@@ -14,6 +14,8 @@ permissions:
 
 jobs:
   runner:
+    # A run by hand releases nothing.
+    if: github.event_name != 'workflow_run' || (github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success')
     strategy:
       fail-fast: false
       matrix:
@@ -32,6 +34,8 @@ jobs:
           [ "$(printf 'x,y\nb,1\na,2\n' | xsv sort | xsv select y | tr -d '\n')" = y21 ]
 
   distro:
+    # A run by hand releases nothing.
+    if: github.event_name != 'workflow_run' || (github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success')
     strategy:
       fail-fast: false
       matrix:

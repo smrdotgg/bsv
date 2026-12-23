@@ -44,6 +44,8 @@ pub struct Plan {
     pub from: u64
     /// How many fields each record has to have, or 0 if that doesn't matter.
     pub fields: u64
+    /// Where records of a file in memory that aren't part of this start.
+    pub to: u64 = std.u64.MAX
     /// How many records come before.
     pub before: u64
     pub workers: u64
@@ -185,6 +187,9 @@ pub fn Plan.new(t: bsv.text.Text, h: bsv.text.Head, no_headers: bool) -> Plan ne
 /// What came of a run.
 pub struct Outcome<S> { pub rows: u64, pub states: Vec<S>, priv starts: Vec<u64>, priv spoiled: bool }
 
+/// Where the record after the last one starts, in a file in memory.
+pub fn Outcome.next<S>(o: Outcome<S>) -> u64 { o.starts[o.starts.len() - 1] }
+
 /// Finds out where every chunk starts.
 struct Learn { d: bsv.scan.Dialect }
 
@@ -304,7 +309,7 @@ priv fn labor<S, J: Job<S> + std.Shareable>(t: bsv.text.Text, p: Plan, c: Crew, 
         let chunk = Chunk { from: 0, to: 0, last: true, base: 0, first: false }
         if t.whole {
             i = c.claim.fetch_add(1, .Relaxed)
-            let len = t.data().len()
+            let len = std.num.min(t.data().len(), p.to)
             let from = p.from + i * p.chunk
             if from >= len {
                 c.permits.release(1)

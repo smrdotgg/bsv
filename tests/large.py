@@ -42,13 +42,14 @@ CASES = [
     ["join", "key", "{q}", "id", "{a}"], ["join", "--left", "key", "{a}", "key", "{q}"], ["join", "--right", "id", "{a}", "key", "{q}"], ["join", "--full", "--no-case", "city,key", "{q}", "city,id", "{a}"],
     ["cat", "rows", "{a}", "{q}"], ["cat", "columns", "{a}", "{q}"], ["cat", "columns", "--pad", "{q}", "{a}"],
     ["fixlengths", "-l", "4", "{q}"], ["fixlengths", "{a}"],
-    ["flatten", "{q}"], ["table", "{a}"], ["table", "{q}"], ["headers", "{a}"],
+    ["flatten", "{q}"], ["table", "{a}"], ["table", "{q}"], ["table", "-c", "5", "-w", "8", "-p", "3", "{q}"],
+    ["headers", "{a}"],
     ["split", "-s", "7000", "out", "{q}"], ["partition", "city", "out", "{q}"], ["sample", "100000000", "{q}"],
 ]
 
 
-def digest(exe, args, cwd, piped):
-    env = {"PATH": "/usr/bin"}
+def digest(exe, args, cwd, piped, env):
+    env = dict(env, PATH="/usr/bin")
     os.makedirs(os.path.join(cwd, "out"), exist_ok=True)
     stdin = None
     if piped:
@@ -85,10 +86,15 @@ def main():
         def one(job):
             i, (case, piped) = job
             args = [a.format(**names) for a in case]
-            results = [digest(exe, args, os.path.join(tmp, "%d-%s" % (i, which)), piped) for which, exe in (("xsv", opts.xsv), ("bsv", opts.bsv))]
-            if results[0] != results[1]:
-                print("different: %s%s\n  xsv %r\n  bsv %r" % (" ".join(case), " < stdin" if piped else "", results[0], results[1]))
-                return 1
+            def run(which, exe, env):
+                return digest(exe, args, os.path.join(tmp, "%d-%s" % (i, which)), piped, env)
+            results = [run("xsv", opts.xsv, {})]
+            # Small pieces have their borders in other places, and there are many more of them.
+            for which, env in (("bsv", {}), ("bsv-small", {"BSV_THREADS": "3", "BSV_CHUNK": "50000"})):
+                results.append(run(which, opts.bsv, env))
+                if results[0] != results[-1]:
+                    print("different: %s%s %r\n  xsv %r\n  bsv %r" % (" ".join(case), " < stdin" if piped else "", env, results[0], results[-1]))
+                    return 1
             if results[0][0] and not results[0][4]:
                 # A case that only checks an error message isn't worth its time.
                 print("fails in both: %s: %r" % (" ".join(case), results[0][3]))

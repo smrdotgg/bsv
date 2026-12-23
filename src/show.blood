@@ -82,25 +82,38 @@ pub fn flatten(a: bsv.args.Args) needs { std.os.Libc, std.tasks.Tasks, std.sys.E
 /// How much xsv collects before it lines up what it has, wherever that ends.
 const BATCH: u64 = 32 * 1024
 
+/// How many chunks of a file are made ready before they are lined up.
+const ROUND: u64 = 16
+
+@derive(Copy)
 struct Table { c: bsv.rows.Recode, most: Option<u64>, least: u64, gap: u64, fields: u64 }
+
+/// Appends records the way they are before they are lined up.
+priv fn Table.push(j: Table, data: [u8], x: bsv.scan.Index, mut room: std.bytes.Bytes, mut out: std.bytes.Bytes) {
+    if j.most.is_none() {
+        j.c.push_all(data, x, j.fields, mut out)
+        return
+    }
+    let short = std.bytes.Bytes.new()
+    bsv.rows.each(j.c.d, data, x, j.fields) { r =>
+        let from = out.len()
+        for k in 0..r.fields {
+            if k > 0 { out.push_byte('\t') }
+            let (a, b) = r.span(x, k)
+            short.clear()
+            bsv.field.push_short(bsv.field.text(j.c.d, data[a..b], mut room), j.most, mut short)
+            j.c.s.push(short.view_of(), mut out)
+        }
+        j.c.s.finish(from, mut out)
+    }
+}
 
 impl bsv.flow.Job<State> for Table {
     fn state(j: Table) -> State { state_of(j.least, j.gap) }
     fn work(j: Table, mut s: State, data: [u8], c: bsv.flow.Chunk, mut p: bsv.flow.Part) -> bsv.flow.Done {
-        let short = std.bytes.Bytes.new()
         let done = bsv.flow.windows(j.c.d, j.fields, data, c, mut s.x) { x =>
-            bsv.rows.each(j.c.d, data, x, j.fields) { r =>
-                let from = s.line.len()
-                for k in 0..r.fields {
-                    if k > 0 { s.line.push_byte('\t') }
-                    let (a, b) = r.span(x, k)
-                    short.clear()
-                    bsv.field.push_short(bsv.field.text(j.c.d, data[a..b], mut s.room), j.most, mut short)
-                    j.c.s.push(short.view_of(), mut s.line)
-                }
-                j.c.s.finish(from, mut s.line)
-                line_up(mut s.line, mut s.tabs, mut p.out)
-            }
+            j.push(data, x, mut s.room, mut s.line)
+            line_up(mut s.line, mut s.tabs, mut p.out)
         }
         if done.odd.is_some() { end_table(mut s, mut p.out) }
         done
@@ -108,13 +121,74 @@ impl bsv.flow.Job<State> for Table {
     fn keep(j: Table, mut p: bsv.flow.Part) {}
 }
 
+/// Collects the text of a table.
+struct Lines { t: Table, text: view std.sync.Mutex<std.bytes.Bytes> }
+
+impl bsv.flow.Job<State> for Lines {
+    fn state(j: Lines) -> State { state_of(0, 0) }
+    fn work(j: Lines, mut s: State, data: [u8], c: bsv.flow.Chunk, mut p: bsv.flow.Part) -> bsv.flow.Done {
+        bsv.flow.windows(j.t.c.d, j.t.fields, data, c, mut s.x) { x => j.t.push(data, x, mut s.room, mut p.out) }
+    }
+    fn keep(j: Lines, mut p: bsv.flow.Part) { j.text.with { mut q => q.push_bytes(p.out.view_of()) } }
+}
+
+/// Lines up batches of `text`, each of which starts at one of `cuts` and ends at the next.
+struct Batches { text: std.bytes.Bytes, cuts: Vec<u64>, least: u64, gap: u64 }
+
+impl bsv.queue.Maker<bsv.tabs.Tabs> for Batches {
+    fn begin(j: Batches) -> bsv.tabs.Tabs { bsv.tabs.Tabs.new(j.least, j.gap) }
+    fn make(j: Batches, i: u64, mut s: bsv.tabs.Tabs, mut out: std.bytes.Bytes) {
+        s.push(j.text.view_range(j.cuts[i], j.cuts[i + 1]), mut out)
+        s.flush(mut out)
+    }
+}
+
+/// Makes a table of a file in memory. The text is made ready by all workers, and as batches can end
+/// anywhere, only then is it known what each of them has to line up.
+priv fn in_rounds(t: bsv.text.Text, all: bsv.flow.Plan, j: Table) needs { std.os.Libc, std.tasks.Tasks } fails { bsv.fault.Fault } {
+    let p = all
+    let text = std.bytes.Bytes.new()
+    let more = true
+    while more {
+        let to = p.from + ROUND * p.chunk
+        let kept = std.sync.Mutex.new(text)
+        let done: Result<bsv.flow.Outcome<State>, bsv.fault.Fault> = try { bsv.flow.run(t, bsv.flow.Plan { to, out: -1, ..p }, Lines { t: j, text: kept })? }
+        let ready = kept.into_inner()
+        let why: Option<bsv.fault.Fault> = .None
+        match done {
+            .Ok(o) => {
+                p.from = o.next()
+                p.before += o.rows
+                more = p.from < t.data().len()
+            }
+            .Err(f) => {
+                why = .Some(f)
+                more = false
+            }
+        }
+        let cuts: Vec<u64> = [0]
+        while next_cut(ready.view_of(), cuts[cuts.len() - 1]) is .Some(c) { cuts.push(c) }
+        let from = cuts[cuts.len() - 1]
+        text = std.bytes.Bytes.new()
+        if more { text.push_bytes(ready.view_range(from, ready.len())) } else { cuts.push(ready.len()) }
+        bsv.queue.produce(cuts.len() - 1, p.workers, p.out, Batches { text: ready, cuts, least: j.least, gap: j.gap })?
+        if why.take() is .Some(f) { return fail f }
+    }
+}
+
+/// Where the batch ends that starts at `from`, if it is full.
+priv fn next_cut(text: [u8], from: u64) -> Option<u64> {
+    if text.len() - from <= BATCH { return .None }
+    let to = from + BATCH
+    // A doubled quote stays in one piece.
+    if splits_quote(text, to) { to -= 1 }
+    .Some(to)
+}
+
 /// Lines up full batches.
 priv fn line_up(mut text: std.bytes.Bytes, mut tabs: bsv.tabs.Tabs, mut out: std.bytes.Bytes) {
     let from: u64 = 0
-    while text.len() - from > BATCH {
-        let to = from + BATCH
-        // A doubled quote stays in one piece.
-        if splits_quote(text.view_of(), to) { to -= 1 }
+    while next_cut(text.view_of(), from) is .Some(to) {
         tabs.push(text.view_range(from, to), mut out)
         tabs.flush(mut out)
         from = to
@@ -148,9 +222,11 @@ pub fn table(a: bsv.args.Args) needs { std.os.Libc, std.tasks.Tasks, std.sys.Env
     defer t.close()
     let x = bsv.scan.Index.new()
     let .Some(h) = t.head(mut x)? else { return }
-    let p = bsv.flow.Plan { out, workers: 1, ..bsv.flow.Plan.new(t, h, !bsv.run.toggled()) }
+    let p = bsv.flow.Plan { out, ..bsv.flow.Plan.new(t, h, !bsv.run.toggled()) }
     let c = bsv.rows.Recode.new(t.d, bsv.field.Style { delim: '\t' })
-    let done: bsv.flow.Outcome<State> = bsv.flow.run(t, p, Table { c, most, least, gap, fields: p.fields })?
+    let j = Table { c, most, least, gap, fields: p.fields }
+    if t.whole { return in_rounds(t, p, j)? }
+    let done: bsv.flow.Outcome<State> = bsv.flow.run(t, bsv.flow.Plan { workers: 1, ..p }, j)?
     let rest = std.bytes.Bytes.new()
     end_table(mut done.states[0], mut rest)
     bsv.run.write(out, rest.view_of())?

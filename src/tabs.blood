@@ -7,76 +7,151 @@ priv struct Cell { from: u64, to: u64, width: u64, room: u64 }
 /// Text whose columns aren't known yet. Every cell but the last of a line ends in a tab, and is made
 /// as wide as the widest of its neighbors above and below.
 pub struct Tabs {
+    /// With its tabs and newlines.
     priv text: std.bytes.Bytes
     priv cells: Vec<Cell>
     /// The first cell of each line.
     priv lines: Vec<u64>
     /// Where the last cell starts, which hasn't ended.
     priv open: u64
+    /// Whether every byte so far takes one column.
+    priv plain: bool
     least: u64
     gap: u64
 }
 
 pub fn Tabs.new(least: u64, gap: u64) -> Tabs {
-    Tabs { text: std.bytes.Bytes.new(), cells: [], lines: [0], open: 0, least, gap }
+    Tabs { text: std.bytes.Bytes.new(), cells: [], lines: [0], open: 0, plain: true, least, gap }
 }
 
 /// Adds text. Whatever can be lined up already goes to `out`.
+@overflow(wrap)
 pub fn Tabs.push(mut t: Tabs, d: [u8], mut out: std.bytes.Bytes) {
+    // In text like this, every byte takes one column.
+    let odd: u64 = 0
     let from: u64 = 0
-    for i in 0..d.len() {
-        let c = d[i]
-        if c != '\t' && c != '\n' { continue }
-        t.text.push_bytes(d[from..i])
-        t.end_cell()
-        from = i + 1
-        if c == '\n' {
-            let count = t.cells.len() - t.lines[t.lines.len() - 1]
-            t.lines.push(t.cells.len())
-            // A line without tabs ends all columns.
-            if count == 1 { t.flush(mut out) }
-        }
+    while from + 64 <= d.len() {
+        let v = std.simd.u8x64.load(d, from)
+        odd |= ((v < 0x20) & ((v != '\t') & (v != '\n')) | (v >= 0x7F)).bitmask()
+        from += 64
     }
-    t.text.push_bytes(d[from..])
+    for c in d[from..] { if c < 0x20 && c != '\t' && c != '\n' || c >= 0x7F { odd = 1 } }
+    if odd != 0 { t.plain = false }
+    let base = t.text.len()
+    t.text.push_bytes(d)
+    from = 0
+    while from + 64 <= d.len() {
+        let v = std.simd.u8x64.load(d, from)
+        let ends = ((v == '\t') | (v == '\n')).bitmask()
+        while ends != 0 {
+            let i = from + ends.trailing_zeros()
+            ends &= ends - 1
+            t.end(base + i, d[i] == '\n', mut out)
+        }
+        from += 64
+    }
+    for i in from..d.len() { if d[i] == '\t' || d[i] == '\n' { t.end(base + i, d[i] == '\n', mut out) } }
 }
 
-priv fn Tabs.end_cell(mut t: Tabs) {
-    let to = t.text.len()
-    t.cells.push(Cell { from: t.open, to, width: bsv.width.of(t.text.view_range(t.open, to)), room: 0 })
-    t.open = to
+/// The cell that is open ends at `to`, and maybe its line.
+@inline
+priv fn Tabs.end(mut t: Tabs, to: u64, line: bool, mut out: std.bytes.Bytes) {
+    t.end_cell(to)
+    if !line { return }
+    let count = t.cells.len() - t.lines[t.lines.len() - 1]
+    t.lines.push(t.cells.len())
+    // A line without tabs ends all columns.
+    if count == 1 { t.line_up(to + 1, mut out) }
+}
+
+@inline
+priv fn Tabs.end_cell(mut t: Tabs, to: u64) {
+    let width = if t.plain { to - t.open } else { bsv.width.of(t.text.view_range(t.open, to)) }
+    t.cells.push(Cell { from: t.open, to, width, room: 0 })
+    t.open = to + 1
 }
 
 priv fn Tabs.line_end(t: Tabs, i: u64) -> u64 { if i + 1 < t.lines.len() { t.lines[i + 1] } else { t.cells.len() } }
 
 /// Lines up all that is there and starts over.
 pub fn Tabs.flush(mut t: Tabs, mut out: std.bytes.Bytes) {
-    if t.text.len() > t.open { t.end_cell() }
+    let to = t.text.len()
+    if to > t.open { t.end_cell(to) }
+    t.line_up(to, mut out)
+    t.text.clear()
+    t.open = 0
+    t.plain = true
+}
+
+/// Lines up all cells. What comes after `next` stays.
+priv fn Tabs.line_up(mut t: Tabs, next: u64, mut out: std.bytes.Bytes) {
     let n = t.lines.len()
+    let size = n
     for i in 0..n {
         let first = t.lines[i]
-        let count = t.line_end(i) - first
-        for k in 0..std.num.max(count, 1) - 1 {
-            if t.cells[first + k].room != 0 { continue }
-            let width = t.least
-            let j = i
-            while j < n && t.lines[j] + k + 1 < t.line_end(j) {
-                width = std.num.max(width, t.cells[t.lines[j] + k].width)
-                j += 1
-            }
-            for l in i..j { t.cells[t.lines[l] + k].room = width + 1 }
-        }
-    }
-    for i in 0..n {
-        if i > 0 { out.push_byte('\n') }
-        for k in t.lines[i]..t.line_end(i) {
+        let end = t.line_end(i)
+        for k in first..end {
             let c = t.cells[k]
-            out.push_bytes(t.text.view_range(c.from, c.to))
-            if c.room != 0 { for _ in 0..t.gap + c.room - 1 - c.width { out.push_byte(' ') } }
+            size += c.to - c.from
+            if k + 1 == end { continue }
+            if c.room == 0 { t.make_room(i, k - first) }
+            size += t.gap + t.cells[k].room - 1 - c.width
         }
     }
-    t.text.clear()
+    t.write(size, mut out)
     t.cells.clear()
     t.lines.clear()
     t.lines.push(0)
-    t.open = 0
+    t.open = next
+}
+
+/// Finds the width of the column that starts with cell `k` of line `i`.
+priv fn Tabs.make_room(mut t: Tabs, i: u64, k: u64) {
+    let width = t.least
+    let j = i
+    while j < t.lines.len() && t.lines[j] + k + 1 < t.line_end(j) {
+        width = std.num.max(width, t.cells[t.lines[j] + k].width)
+        j += 1
+    }
+    for l in i..j { t.cells[t.lines[l] + k].room = width + 1 }
+}
+
+/// Writes all cells, which take less than `size` bytes. Text and spaces are written 32 bytes at a
+/// time, and what comes next is written over what was too much.
+@overflow(wrap)
+priv fn Tabs.write(mut t: Tabs, size: u64, mut out: std.bytes.Bytes) {
+    let start = out.len()
+    out.resize(start + size + 32, 0)
+    let to = out.slice_mut(start, start + size + 32)
+    let len = t.text.len()
+    t.text.resize(len + 32, 0)
+    let text = t.text.view_of()
+    let spaces = std.simd.u8x32.splat(' ')
+    let at: u64 = 0
+    for i in 0..t.lines.len() {
+        if i > 0 {
+            to[at] = '\n'
+            at += 1
+        }
+        for k in t.lines[i]..t.line_end(i) {
+            let c = t.cells[k]
+            let n = c.to - c.from
+            let done: u64 = 0
+            while done < n {
+                std.simd.u8x32.store(std.simd.u8x32.load(text, c.from + done), mut to, at + done)
+                done += 32
+            }
+            at += n
+            if c.room == 0 { continue }
+            n = t.gap + c.room - 1 - c.width
+            done = 0
+            while done < n {
+                std.simd.u8x32.store(spaces, mut to, at + done)
+                done += 32
+            }
+            at += n
+        }
+    }
+    out.truncate(start + at)
+    t.text.truncate(len)
 }

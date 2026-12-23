@@ -18,7 +18,7 @@ if [ ! -d "$src/src" ]; then
     git -C "$src" -c advice.detachedHead=false checkout -q FETCH_HEAD
 fi
 export CARGO_TARGET_DIR="$dir/target"
-export CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER="$(cd "$(dirname "$0")" && pwd)/link.sh"
+export CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER="$(cd "$(dirname "$0")" && pwd)/cc.sh"
 
 if [ $# = 1 ]; then
     [ -x "$dir/xsv" ] && exit

@@ -6,7 +6,11 @@ struct Count { d: bsv.scan.Dialect, fields: u64 }
 impl bsv.flow.Job<bsv.scan.Index> for Count {
     fn state(j: Count) -> bsv.scan.Index { bsv.scan.Index.new() }
     fn work(j: Count, mut s: bsv.scan.Index, data: [u8], c: bsv.flow.Chunk, mut p: bsv.flow.Part) -> bsv.flow.Done {
-        bsv.flow.windows(j.d, j.fields, data, c, mut s) { _ => () }
+        // Most of a chunk only has to be counted. The rest is a few records, or all if something is wrong.
+        let (rows, next) = if j.fields == 0 { (0u64, c.from) } else { bsv.scan.count(j.d, data, c.from, c.to, j.fields) }
+        if next >= c.to { return bsv.flow.Done { next, rows } }
+        let rest = bsv.flow.windows(j.d, j.fields, data, bsv.flow.Chunk { from: next, ..c }, mut s) { _ => () }
+        bsv.flow.Done { rows: rows + rest.rows, ..rest }
     }
     fn keep(j: Count, mut p: bsv.flow.Part) {}
 }

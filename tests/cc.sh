@@ -1,6 +1,7 @@
 #!/bin/sh
 # Links a Rust program on macOS without the metadata that is in each Rust library. Rust 1.52 counts
-# on the linker to skip it, but Apple's refuses such a file by now.
+# on the linker to skip it, but Apple's refuses such a file by now. (Rust goes by the name to tell
+# what kind of linker this is.)
 set -eu
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT

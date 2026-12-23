@@ -355,6 +355,49 @@ pub fn Index.fill(mut x: Index, d: Dialect, data: [u8], from: u64, to: u64, last
     x.next = next
 }
 
+/// Counts records from `from` on, the start of one, without writing down where anything is. Stops
+/// before `to`. Gives how many there are and where the next one starts. If any of them doesn't have
+/// `fields` fields, that is 0 and `from`.
+@overflow(wrap)
+pub fn count(d: Dialect, data: [u8], from: u64, to: u64, fields: u64) -> (u64, u64) {
+    if !d.is_plain() { return (0, from) }
+    let c = Carry.at(.Record)
+    let at = from
+    let rows: u64 = 0
+    let end = from
+    // How many separators the open record has so far, and whether that was ever wrong at its end.
+    let k: u64 = 0
+    let wrong: u64 = 0
+    while at + 64 <= to {
+        let e = block(d, std.simd.u8x64.load(data, at), mut c)
+        let seps = e.seps
+        let left = e.rows
+        if left != 0 { end = at + 64 - left.leading_zeros() }
+        rows += left.popcount()
+        // There are seldom more than two ends in a block, and guessing how many costs more than
+        // going on for nothing.
+        for _ in 0..2 {
+            let any = if left != 0 { ALL } else { 0 }
+            let upto = left ^ (left - 1)
+            k += (seps & upto).popcount()
+            wrong |= (k ^ fields) & any
+            k &= ~any
+            seps &= ~upto
+            left &= left - 1
+        }
+        while left != 0 {
+            let upto = left ^ (left - 1)
+            wrong |= (seps & upto).popcount() ^ fields
+            seps &= ~upto
+            left &= left - 1
+        }
+        k += seps.popcount()
+        at += 64
+    }
+    if wrong != 0 || rows == 0 { return (0, from) }
+    (rows, skip_newlines(data, end))
+}
+
 /// Leaves only the first `rows` records, which have `fields` fields each.
 pub fn Index.keep(mut x: Index, rows: u64, fields: u64) {
     x.rows = rows

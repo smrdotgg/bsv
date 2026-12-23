@@ -80,9 +80,9 @@ impl bsv.flow.Job<bsv.scan.Index> for Through {
 }
 
 /// Goes through up to `limit` records at the same time.
-priv fn through(t: bsv.text.Text, p: bsv.flow.Plan, move copy: Option<bsv.rewrite.Rewrite>, limit: u64) -> Reached needs { std.os.Libc, std.tasks.Tasks } fails { bsv.fault.Fault } {
+priv fn through(t: bsv.text.Text, p: bsv.flow.Plan, likely: u64, move copy: Option<bsv.rewrite.Rewrite>, limit: u64) -> Reached needs { std.os.Libc, std.tasks.Tasks } fails { bsv.fault.Fault } {
     let reached = std.sync.Mutex.new(Reached { rows: 0, at: .None })
-    let done = try { let _: bsv.flow.Outcome<bsv.scan.Index> = bsv.flow.run(t, p, Through { count: bsv.count.Count { d: t.d, fields: p.fields }, copy, limit, reached, full: std.sync.Atomic.new(false) })? }
+    let done = try { let _: bsv.flow.Outcome<bsv.scan.Index> = bsv.flow.run(t, p, Through { count: bsv.count.Count { d: t.d, fields: p.fields, likely }, copy, limit, reached, full: std.sync.Atomic.new(false) })? }
     let r = reached.into_inner()
     done?
     r
@@ -169,7 +169,7 @@ pub fn run(a: bsv.args.Args) needs { std.os.Libc, std.tasks.Tasks, std.sys.Env }
         let few = p.chunk / 64
         let all = bsv.flow.Plan.new(t, bsv.text.Head { fields: [], next: p.from }, false).workers
         if skip > few {
-            let r = through(t, bsv.flow.Plan { fields: 0, workers: all, out: -1, ..p }, .None, skip)?
+            let r = through(t, bsv.flow.Plan { fields: 0, workers: all, out: -1, ..p }, p.fields, .None, skip)?
             let .Some(at) = r.at else {
                 // All of it is before the range, or the range starts right after.
                 return
@@ -185,7 +185,7 @@ pub fn run(a: bsv.args.Args) needs { std.os.Libc, std.tasks.Tasks, std.sys.Env }
         stop -= skip
         skip = 0
         if stop > few {
-            let r = through(t, bsv.flow.Plan { workers: all, ..p }, .Some(bsv.rewrite.whole(c, p.fields)), stop)?
+            let r = through(t, bsv.flow.Plan { workers: all, ..p }, p.fields, .Some(bsv.rewrite.whole(c, p.fields)), stop)?
             let .Some(at) = r.at else { return }
             if r.rows == stop { return }
             p.from = at

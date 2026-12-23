@@ -359,13 +359,125 @@ pub fn Index.fill(mut x: Index, d: Dialect, data: [u8], from: u64, to: u64, last
     x.next = next
 }
 
+/// [[count]] for records that look the way most do: with at least two fields each, `\n` at the end,
+/// and no empty lines between them. An empty line would count as a record with one field. If anything
+/// is different, that is 0 and `from`.
+///
+/// Each step goes through 4 KB on its own. That way, almost everything that is done with the
+/// masks can be done to several of them at once, which the compiler does by itself.
+@overflow(wrap)
+fn lean(d: Dialect, data: [u8], from: u64, to: u64, fields: u64) -> (u64, u64) {
+    let quotes = [0u64; 64]
+    let delims = [0u64; 64]
+    let lines = [0u64; 64]
+    let inside = [0u64; 64]
+    // One more than there are blocks, for what was before the first.
+    let marks = [0u64; 65]
+    marks[0] = ALL
+    let seps = [0u64; 64]
+    let ends = [0u64; 64]
+    let first = [0u64; 64]
+    let more = [0u64; 64]
+    let has = [0u64; 64]
+    let quoted: u64 = 0
+    // How many separators the open record has so far.
+    let open: u64 = 0
+    let rows: u64 = 0
+    let end = from
+    let at = from
+    while at + 4096 <= to {
+        let w = data[at..at + 4096]
+        let returns = std.simd.boolx64.splat(false)
+        let any = quoted
+        for i in 0..64 {
+            let v = std.simd.u8x64.load(w, i * 64)
+            quotes[i] = (v == d.quote).bitmask()
+            delims[i] = (v == d.delim).bitmask()
+            lines[i] = (v == '\n').bitmask()
+            returns = returns | (v == '\r')
+            any |= quotes[i]
+        }
+        if returns.any() { return (0, from) }
+        let wrong: u64 = 0
+        if any != 0 {
+            for i in 0..64 { inside[i] = prefix_xor(quotes[i]) }
+            for i in 0..64 {
+                let x = inside[i] ^ quoted
+                quoted = (x.to_i64() >> 63).to_u64()
+                inside[i] = x
+            }
+            for i in 0..64 { marks[i + 1] = quotes[i] | delims[i] | lines[i] }
+            // A quote is right after a separator or a closing quote if it opens a field or is the second
+            // of a pair. Text after a closing quote is still the same field, so it can be ignored.
+            for i in 0..64 { wrong |= quotes[i] & inside[i] & ~((marks[i + 1] << 1) | (marks[i] >> 63)) }
+            for i in 0..64 {
+                seps[i] = (delims[i] | lines[i]) & ~inside[i]
+                ends[i] = lines[i] & ~inside[i]
+            }
+            marks[0] = marks[64]
+        } else {
+            for i in 0..64 {
+                seps[i] = delims[i] | lines[i]
+                ends[i] = lines[i]
+            }
+            marks[0] = seps[63]
+        }
+        // How many separators there are up to the first end in a block, and what the block adds to the
+        // open record, both less a whole record if one ends.
+        let several: u64 = 0
+        let ended: u64 = 0
+        for i in 0..64 {
+            let e = ends[i]
+            let mask = if e != 0 { ALL } else { 0 }
+            first[i] = (seps[i] & (e ^ (e - 1))).popcount() - fields
+            more[i] = seps[i].popcount() - (fields & mask)
+            has[i] = mask
+            several |= e & (e - 1)
+            ended -= mask
+        }
+        if several == 0 {
+            for i in 0..64 {
+                wrong |= (open + first[i]) & has[i]
+                open += more[i]
+            }
+            rows += ended
+        } else {
+            for i in 0..64 {
+                let (s, e) = (seps[i], ends[i])
+                rows += e.popcount()
+                while e != 0 {
+                    let upto = e ^ (e - 1)
+                    wrong |= (open + (s & upto).popcount()) ^ fields
+                    open = 0
+                    s &= ~upto
+                    e &= e - 1
+                }
+                open += s.popcount()
+            }
+        }
+        if wrong != 0 { return (0, from) }
+        if ended != 0 {
+            let i: u64 = 63
+            while i > 0 && ends[i] == 0 { i -= 1 }
+            end = at + i * 64 + 64 - ends[i].leading_zeros()
+        }
+        at += 4096
+    }
+    if rows == 0 { return (0, from) }
+    (rows, skip_newlines(data, end))
+}
+
 /// Counts records from `from` on, the start of one, without writing down where anything is. Stops
 /// before `to`. Gives how many there are and where the next one starts. If any of them doesn't have
 /// `fields` fields, or quotes that aren't where they should be, that is 0 and `from`. With 0 for
-/// `fields` they can have any number.
+/// `fields` they can have any number. It takes less time if all have `likely` fields.
 @overflow(wrap)
-pub fn count(d: Dialect, data: [u8], from: u64, to: u64, fields: u64) -> (u64, u64) {
+pub fn count(d: Dialect, data: [u8], from: u64, to: u64, fields: u64, likely: u64) -> (u64, u64) {
     if !d.is_plain() { return (0, from) }
+    if d.quoting && likely > 1 {
+        let (rows, next) = lean(d, data, from, to, likely)
+        if rows > 0 { return (rows, next) }
+    }
     let c = Carry.at(.Record)
     let at = from
     let rows: u64 = 0

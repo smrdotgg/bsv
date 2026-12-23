@@ -61,6 +61,40 @@ def table(r, numeric=False):
     return b"".join(out), cols, delim
 
 
+def tidy(r):
+    """A bigger table without anything unusual, or with very little of it."""
+    cols = r.choice([1, 2, 2, 3, 5, 9, 70])
+    wild = r.choice([0, 0, 0.0005, 0.01])
+    longest = r.choice([3, 12, 60, 300])
+    share = r.choice([0, 0.01, 0.5])
+    end = r.choice([b"\n"] * 5 + [b"\r\n", b"\r"])
+    # Two of these look like one quoted field, and with the line break in it, the number of fields is right.
+    inches = r.random() < 0.15
+    size = r.choice([4000, 9000, 20000, 70000])
+    # Where a record is that has one field more or less.
+    uneven = r.randrange(size) if r.random() < 0.2 else -1
+    out = []
+    while size > 0:
+        fs = []
+        n = cols
+        if size <= uneven:
+            n, uneven = max(1, cols + r.choice([-1, 1])), -1
+        for _ in range(n):
+            n = r.randrange(longest)
+            if r.random() < wild:
+                fs.append(field(r, 0.5))
+            elif r.random() < share:
+                fs.append(b'"' + b"".join(r.choice([b"a", b"bc ", b",", b"\n", b'""']) for _ in range(n)) + b'"')
+            else:
+                fs.append(b"x" * n)
+        if inches:
+            fs[-1] = b'5"'
+        out.append(b",".join(fs) + end * (2 if r.random() < wild / 10 else 1))
+        size -= len(out[-1])
+    t = b"".join(out)
+    return t[:r.choice([4096, 8192, len(t) - 1])] if r.random() < 0.3 else t
+
+
 def selection(r, cols):
     def one():
         k = r.random()
@@ -91,6 +125,8 @@ def common(r, delim, headers=True, output=True):
 
 def count(r):
     t, _, d = table(r)
+    if r.random() < 0.3:
+        t, d = tidy(r), b","
     return ["count"] + common(r, d, output=False), {"in.csv": t}
 
 
@@ -167,6 +203,8 @@ def index(r):
 
 def slice_(r):
     t, _, d = table(r)
+    if r.random() < 0.2:
+        t, d = tidy(r), b","
     a = []
     for f, p in (("-s", 0.5), ("-e", 0.4), ("-l", 0.3), ("-i", 0.2)):
         if r.random() < p:
@@ -363,7 +401,7 @@ def one(seed, opts, tmp):
         e = dict(env)
         if which == "bsv":
             e["BSV_THREADS"] = str(r.choice([1, 2, 3, 4]))
-            e["BSV_CHUNK"] = str(r.choice([1, 7, 64, 100, 1000, 1 << 20]))
+            e["BSV_CHUNK"] = str(r.choice([1, 7, 64, 100, 1000, 5000, 1 << 20]))
         try:
             results.append(run(exe, args, stdin, cwd, e))
         except subprocess.TimeoutExpired:

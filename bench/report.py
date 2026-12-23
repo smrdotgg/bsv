@@ -21,7 +21,7 @@ RESULTS = os.path.join(HERE, "results")
 MACHINES = {"linux-x64": "Linux x64", "linux-x64-large": "Linux x64, 4 times the data", "linux-arm64": "Linux arm64", "macos-arm64": "macOS arm64"}
 # Which machine the chart and the long table are about.
 MAIN = "linux-x64"
-SHOWN = ["Count records", "Select two columns", "Select from quoted text", "Commas to tabs", "Search a column", "Frequencies of one column",
+SHOWN = ["Count records", "Count records with quotes", "Select two columns", "Select from quoted text", "Commas to tabs", "Search a column", "Frequencies of one column",
          "Frequencies of all columns", "Statistics", "Statistics, all of them", "Sort by text", "Sort by number", "Join with a small table", "Join two large tables"]
 # The columns of the long table: heading and programs, of which the faster one counts.
 COLUMNS = [("xsv", ["xsv", "xsv, index"]), ("dsv", ["dsv", "dsv, index"]), ("qsv", ["qsv", "qsv joinp"]), ("qsv, index", ["qsv, index"]), ("xan", ["xan"]), ("zsv", ["zsv"]),
@@ -63,6 +63,9 @@ def times(x):
     return f"{x:.0f}×" if x >= 9.95 else f"{x:.1f}×" if x >= 1.995 else f"{x:.2f}×"
 
 
+def seconds(x): return f"{x:.2f} s" if x >= 0.0995 else f"{x * 1000:.0f} ms"
+
+
 def bar(x, y, w, h, color):
     """Square where it starts, round where it ends."""
     r = min(4, w / 2, h / 2)
@@ -95,9 +98,9 @@ def chart(cases, mode):
 
 def fill(text, name, lines):
     """Replaces what is between two comments in the README."""
-    begin, end = f"<!-- {name}: bench/report.py -->\n", f"\n<!-- end of {name} -->"
+    begin, end = f"<!-- {name}: bench/report.py -->", f"<!-- end of {name} -->"
     head, rest = text.split(begin)
-    return head + begin + "\n".join(lines) + end + rest.split(end)[1]
+    return head + begin + "\n\n" + "\n".join(lines) + "\n\n" + end + rest.split(end)[1]
 
 
 def main():
@@ -113,7 +116,7 @@ def main():
             got = [x for x in (wall(c, p) for p in programs) if x]
             tried = any(p in c["tools"] for p in programs)
             cells.append(times(min(got) / wall(c, "bsv")) if got else "✗" if tried else "")
-        lines.append(f"| {c['name']} | {wall(c, 'bsv'):.2f} s | " + " | ".join(cells) + " |")
+        lines.append(f"| {c['name']} | {seconds(wall(c, 'bsv'))} | " + " | ".join(cells) + " |")
     text = fill(open(README).read(), "programs", lines)
     lines = ["| | " + " | ".join(MACHINES.values()) + " |", "|---|" + "---|" * len(MACHINES)]
     for i, c in enumerate(cases):

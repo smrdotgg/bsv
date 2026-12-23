@@ -1,0 +1,1453 @@
+[
+ {
+  "name": "Count records",
+  "inputs": [
+   "orders"
+  ],
+  "bytes": 405732077,
+  "commands": {
+   "xsv": "count {0}",
+   "qsv": "count {0}",
+   "xan": "count -p {0}",
+   "zsv": "count --parser fast --parallel {0}",
+   "csvtk": "nrow {0}",
+   "wc": "-l {0}",
+   "dsv": "count {0}"
+  },
+  "tools": {
+   "bsv": {
+    "wall": 0.019060163000062857,
+    "fastest": 0.018490775000032045,
+    "slowest": 0.020435835000057523,
+    "cpu": 0.064947,
+    "memory": 410017792,
+    "runs": 5
+   },
+   "xsv": {
+    "wall": 0.7093473810000432,
+    "fastest": 0.7062585340000851,
+    "slowest": 0.7177308130000029,
+    "cpu": 0.708961,
+    "memory": 19234816,
+    "runs": 5
+   },
+   "qsv": {
+    "wall": 0.4022719089999782,
+    "fastest": 0.3946206529999472,
+    "slowest": 0.41881614999999783,
+    "cpu": 1.281141,
+    "memory": 791097344,
+    "runs": 5
+   },
+   "xan": {
+    "wall": 0.044238000999939686,
+    "fastest": 0.04326523999998244,
+    "slowest": 0.04781467400005113,
+    "cpu": 0.15365199999999998,
+    "memory": 19234816,
+    "runs": 5
+   },
+   "zsv": {
+    "wall": 0.03415908700003456,
+    "fastest": 0.033704596999996284,
+    "slowest": 0.03791868500002238,
+    "cpu": 0.13020500000000002,
+    "memory": 19234816,
+    "runs": 5
+   },
+   "csvtk": {
+    "wall": 2.478688820000002,
+    "fastest": 2.470362786999999,
+    "slowest": 2.588089124000021,
+    "cpu": 4.124749,
+    "memory": 25395200,
+    "runs": 5
+   },
+   "wc": {
+    "wall": 0.04874149100010072,
+    "fastest": 0.04487042899995686,
+    "slowest": 0.05046026399998027,
+    "cpu": 0.048276999999999994,
+    "memory": 19234816,
+    "runs": 5
+   },
+   "dsv": {
+    "wall": 0.7041941190000216,
+    "fastest": 0.7013141659999746,
+    "slowest": 0.7226552859999629,
+    "cpu": 0.703661,
+    "memory": 19234816,
+    "runs": 5
+   }
+  },
+  "machine": {
+   "cpu": "Intel(R) Xeon(R) 6975P-C",
+   "cores": 4,
+   "memory": 16464269312,
+   "system": "Linux 7.0.0-1018-aws"
+  },
+  "scale": 1.0
+ },
+ {
+  "name": "Count records with quotes",
+  "inputs": [
+   "reviews"
+  ],
+  "bytes": 545899133,
+  "commands": {
+   "xsv": "count {0}",
+   "qsv": "count {0}",
+   "xan": "count -p {0}",
+   "zsv": "count --parser fast --parallel {0}",
+   "csvtk": "nrow {0}",
+   "dsv": "count {0}"
+  },
+  "tools": {
+   "bsv": {
+    "wall": 0.03319590499999947,
+    "fastest": 0.03294941900000481,
+    "slowest": 0.033987469999999576,
+    "cpu": 0.12294,
+    "memory": 550191104,
+    "runs": 5
+   },
+   "xsv": {
+    "wall": 0.7400162190000046,
+    "fastest": 0.7393571269999981,
+    "slowest": 0.741314912,
+    "cpu": 0.739671,
+    "memory": 19378176,
+    "runs": 5
+   },
+   "qsv": {
+    "wall": 0.626870928999999,
+    "fastest": 0.622659689999999,
+    "slowest": 0.6364107020000063,
+    "cpu": 2.073945,
+    "memory": 897646592,
+    "runs": 5
+   },
+   "xan": {
+    "wall": 0.0926861689999896,
+    "fastest": 0.09149740099999804,
+    "slowest": 0.09367239899999902,
+    "cpu": 0.346296,
+    "memory": 19378176,
+    "runs": 5
+   },
+   "zsv": {
+    "wall": 0.04718014500000578,
+    "fastest": 0.04666719200000102,
+    "slowest": 0.047665567999999325,
+    "cpu": 0.18123799999999998,
+    "memory": 19378176,
+    "runs": 5
+   },
+   "csvtk": {
+    "wall": 1.5498498010000006,
+    "fastest": 1.5452860350000037,
+    "slowest": 1.7483612590000064,
+    "cpu": 2.6548999999999996,
+    "memory": 25313280,
+    "runs": 5
+   },
+   "dsv": {
+    "wall": 0.7344775909999939,
+    "fastest": 0.7325483820000045,
+    "slowest": 0.7379434030000027,
+    "cpu": 0.734085,
+    "memory": 19378176,
+    "runs": 5
+   }
+  },
+  "machine": {
+   "cpu": "INTEL(R) XEON(R) PLATINUM 8573C",
+   "cores": 4,
+   "memory": 16759283712,
+   "system": "Linux 7.0.0-1020-azure"
+  },
+  "scale": 1.0
+ },
+ {
+  "name": "Select two columns",
+  "inputs": [
+   "orders"
+  ],
+  "bytes": 405732077,
+  "commands": {
+   "xsv": "select city,amount {0}",
+   "qsv": "select city,amount {0}",
+   "xan": "select city,amount {0}",
+   "zsv": "select --parser fast -W --parallel {0} -- city amount",
+   "csvtk": "cut -f city,amount {0}",
+   "cut": "-d, -f5,8 {0}",
+   "dsv": "select city,amount {0}"
+  },
+  "tools": {
+   "bsv": {
+    "wall": 0.054650901999991675,
+    "fastest": 0.054108638999991854,
+    "slowest": 0.056316889000015635,
+    "cpu": 0.207105,
+    "memory": 413949952,
+    "runs": 5
+   },
+   "xsv": {
+    "wall": 0.8527689349999719,
+    "fastest": 0.8496218630000101,
+    "slowest": 0.856731013000001,
+    "cpu": 0.852186,
+    "memory": 21110784,
+    "runs": 5
+   },
+   "qsv": {
+    "wall": 0.8635974679999947,
+    "fastest": 0.8584788519999904,
+    "slowest": 0.8666743849999818,
+    "cpu": 0.8633139999999999,
+    "memory": 33554432,
+    "runs": 5
+   },
+   "xan": {
+    "wall": 0.31047700299998837,
+    "fastest": 0.3103692920000185,
+    "slowest": 0.3127630730000135,
+    "cpu": 0.310047,
+    "memory": 21110784,
+    "runs": 5
+   },
+   "zsv": {
+    "wall": 0.13637253199999577,
+    "fastest": 0.13588379200001555,
+    "slowest": 0.13987022000000593,
+    "cpu": 0.422276,
+    "memory": 29995008,
+    "runs": 5
+   },
+   "csvtk": {
+    "wall": 2.2643096470000046,
+    "fastest": 2.2305596530000003,
+    "slowest": 2.3204343319999907,
+    "cpu": 3.646122,
+    "memory": 25051136,
+    "runs": 5
+   },
+   "cut": {
+    "wall": 0.7734972270000071,
+    "fastest": 0.7685548529999835,
+    "slowest": 0.7783310039999947,
+    "cpu": 0.772959,
+    "memory": 21110784,
+    "runs": 5
+   },
+   "dsv": {
+    "wall": 0.8368128600000091,
+    "fastest": 0.8358852540000044,
+    "slowest": 0.8377285770000071,
+    "cpu": 0.8363149999999999,
+    "memory": 21110784,
+    "runs": 5
+   }
+  },
+  "machine": {
+   "cpu": "Intel(R) Xeon(R) 6975P-C",
+   "cores": 4,
+   "memory": 16464277504,
+   "system": "Linux 7.0.0-1018-aws"
+  },
+  "scale": 1.0
+ },
+ {
+  "name": "Reorder all columns",
+  "inputs": [
+   "orders"
+  ],
+  "bytes": 405732077,
+  "commands": {
+   "xsv": "select 12-1 {0}",
+   "qsv": "select 12-1 {0}",
+   "xan": "select 11:0 {0}",
+   "csvtk": "cut -f 12,11,10,9,8,7,6,5,4,3,2,1 {0}",
+   "dsv": "select 12-1 {0}"
+  },
+  "tools": {
+   "bsv": {
+    "wall": 0.08135484000001725,
+    "fastest": 0.07960516299999654,
+    "slowest": 0.08313064399999348,
+    "cpu": 0.30946,
+    "memory": 423223296,
+    "runs": 5
+   },
+   "xsv": {
+    "wall": 1.1628904680000005,
+    "fastest": 1.1482567039998912,
+    "slowest": 1.2261127149999993,
+    "cpu": 1.1621920000000001,
+    "memory": 21512192,
+    "runs": 5
+   },
+   "qsv": {
+    "wall": 1.136025616999973,
+    "fastest": 1.1006944949999706,
+    "slowest": 1.1636990560000413,
+    "cpu": 1.135918,
+    "memory": 33398784,
+    "runs": 5
+   },
+   "xan": {
+    "wall": 0.5080434579999746,
+    "fastest": 0.5013239759999806,
+    "slowest": 0.534223193999992,
+    "cpu": 0.507621,
+    "memory": 21512192,
+    "runs": 5
+   },
+   "csvtk": {
+    "wall": 2.447665720000032,
+    "fastest": 2.39463196600002,
+    "slowest": 2.532610417000001,
+    "cpu": 4.488196,
+    "memory": 26730496,
+    "runs": 5
+   },
+   "dsv": {
+    "wall": 1.1951490259999673,
+    "fastest": 1.1788815059999251,
+    "slowest": 1.202306558000032,
+    "cpu": 1.194636,
+    "memory": 21512192,
+    "runs": 5
+   }
+  },
+  "machine": {
+   "cpu": "AMD EPYC 9V45 96-Core Processor",
+   "cores": 4,
+   "memory": 16760320000,
+   "system": "Linux 7.0.0-1020-azure"
+  },
+  "scale": 1.0
+ },
+ {
+  "name": "Select from quoted text",
+  "inputs": [
+   "reviews"
+  ],
+  "bytes": 545899133,
+  "commands": {
+   "xsv": "select id,text {0}",
+   "qsv": "select id,text {0}",
+   "xan": "select id,text {0}",
+   "zsv": "select --parser fast -W --parallel {0} -- id text",
+   "csvtk": "cut -f id,text {0}",
+   "dsv": "select id,text {0}"
+  },
+  "tools": {
+   "bsv": {
+    "wall": 0.07993388400007007,
+    "fastest": 0.07898105099991426,
+    "slowest": 0.08108140699994237,
+    "cpu": 0.311035,
+    "memory": 557043712,
+    "runs": 5
+   },
+   "xsv": {
+    "wall": 0.7544456150000087,
+    "fastest": 0.7503940680001051,
+    "slowest": 0.7562058379999144,
+    "cpu": 0.7536539999999999,
+    "memory": 21270528,
+    "runs": 5
+   },
+   "qsv": {
+    "wall": 0.6755207319999954,
+    "fastest": 0.6722433170000386,
+    "slowest": 0.7066322389999868,
+    "cpu": 0.6753629999999999,
+    "memory": 33398784,
+    "runs": 5
+   },
+   "xan": {
+    "wall": 0.2558689759999879,
+    "fastest": 0.25346290499999213,
+    "slowest": 0.2627941920000012,
+    "cpu": 0.25532499999999997,
+    "memory": 21270528,
+    "runs": 5
+   },
+   "zsv": {
+    "wall": 0.642892743999937,
+    "fastest": 0.21390979099999186,
+    "slowest": 0.9678220659999397,
+    "cpu": 0.485643,
+    "memory": 29974528,
+    "runs": 5
+   },
+   "csvtk": {
+    "wall": 1.3946506479999243,
+    "fastest": 1.389556420999952,
+    "slowest": 1.4054923360000657,
+    "cpu": 2.624781,
+    "memory": 25927680,
+    "runs": 5
+   },
+   "dsv": {
+    "wall": 0.749864271999968,
+    "fastest": 0.7493670230001044,
+    "slowest": 0.7546773249999887,
+    "cpu": 0.749377,
+    "memory": 21270528,
+    "runs": 5
+   }
+  },
+  "machine": {
+   "cpu": "Intel(R) Xeon(R) 6975P-C",
+   "cores": 4,
+   "memory": 16464269312,
+   "system": "Linux 7.0.0-1018-aws"
+  },
+  "scale": 1.0
+ },
+ {
+  "name": "Commas to tabs",
+  "inputs": [
+   "orders"
+  ],
+  "bytes": 405732077,
+  "commands": {
+   "xsv": "fmt -t \t {0}",
+   "qsv": "fmt -t \t {0}",
+   "xan": "fmt -t \t {0}",
+   "zsv": "2tsv --parser fast {0}",
+   "csvtk": "csv2tab {0}",
+   "tr": ", \t",
+   "dsv": "fmt -t \t {0}"
+  },
+  "tools": {
+   "bsv": {
+    "wall": 0.06497552700000142,
+    "fastest": 0.06350241199999118,
+    "slowest": 0.06709000499999718,
+    "cpu": 0.248849,
+    "memory": 424185856,
+    "runs": 5
+   },
+   "xsv": {
+    "wall": 1.673141558999987,
+    "fastest": 1.6703908970000043,
+    "slowest": 1.6883149000000088,
+    "cpu": 1.672737,
+    "memory": 21405696,
+    "runs": 5
+   },
+   "qsv": {
+    "wall": 1.9285046149999943,
+    "fastest": 1.9166397310000036,
+    "slowest": 1.9335798200000056,
+    "cpu": 1.928343,
+    "memory": 33185792,
+    "runs": 5
+   },
+   "xan": {
+    "wall": 1.2885980490000009,
+    "fastest": 1.2826695339999787,
+    "slowest": 1.2915016860000037,
+    "cpu": 1.288201,
+    "memory": 21405696,
+    "runs": 5
+   },
+   "zsv": {
+    "wall": 0.968781146000012,
+    "fastest": 0.9607609050000008,
+    "slowest": 0.9788227389999946,
+    "cpu": 0.968182,
+    "memory": 21405696,
+    "runs": 5
+   },
+   "csvtk": {
+    "wall": 3.7968168579999997,
+    "fastest": 3.763075181000005,
+    "slowest": 3.8031936519999903,
+    "cpu": 7.1908460000000005,
+    "memory": 25231360,
+    "runs": 5
+   },
+   "tr": {
+    "wall": 0.20927406500000245,
+    "fastest": 0.2079209169999956,
+    "slowest": 0.21018710299999555,
+    "cpu": 0.20890399999999998,
+    "memory": 21405696,
+    "runs": 5
+   },
+   "dsv": {
+    "wall": 1.709109005000002,
+    "fastest": 1.700451178999998,
+    "slowest": 1.7124148069999876,
+    "cpu": 1.708572,
+    "memory": 21405696,
+    "runs": 5
+   }
+  },
+  "machine": {
+   "cpu": "INTEL(R) XEON(R) PLATINUM 8573C",
+   "cores": 4,
+   "memory": 16759283712,
+   "system": "Linux 7.0.0-1020-azure"
+  },
+  "scale": 1.0
+ },
+ {
+  "name": "Search a column",
+  "inputs": [
+   "orders"
+  ],
+  "bytes": 405732077,
+  "commands": {
+   "xsv": "search -s city ^San {0}",
+   "qsv": "search -s city ^San {0}",
+   "qsv, index": "search -s city ^San {0}",
+   "xan": "search -p -s city -r ^San {0}",
+   "csvtk": "grep -f city -r -p ^San {0}",
+   "dsv": "search -s city ^San {0}"
+  },
+  "tools": {
+   "bsv": {
+    "wall": 0.04403535499997702,
+    "fastest": 0.043984770000008666,
+    "slowest": 0.04425919500002351,
+    "cpu": 0.16636499999999999,
+    "memory": 410701824,
+    "runs": 5
+   },
+   "xsv": {
+    "wall": 0.753603849000001,
+    "fastest": 0.7518834210000023,
+    "slowest": 0.7666511689999993,
+    "cpu": 0.7531279999999999,
+    "memory": 21110784,
+    "runs": 5
+   },
+   "qsv": {
+    "wall": 0.7923044230000187,
+    "fastest": 0.7914793589999931,
+    "slowest": 0.8007677450000017,
+    "cpu": 0.792083,
+    "memory": 34549760,
+    "runs": 5
+   },
+   "qsv, index": {
+    "wall": 0.45870814099998825,
+    "fastest": 0.4482616999999891,
+    "slowest": 0.4623029450000047,
+    "cpu": 1.714756,
+    "memory": 40579072,
+    "runs": 5
+   },
+   "xan": {
+    "wall": 5.280215932000004,
+    "fastest": 5.17411700400001,
+    "slowest": 5.401006296999981,
+    "cpu": 18.364926,
+    "memory": 21110784,
+    "runs": 5
+   },
+   "csvtk": {
+    "wall": 2.3267746829999965,
+    "fastest": 2.300509603999984,
+    "slowest": 2.3842702729999985,
+    "cpu": 3.773761,
+    "memory": 25059328,
+    "runs": 5
+   },
+   "dsv": {
+    "wall": 0.759497969999984,
+    "fastest": 0.7582685239999876,
+    "slowest": 0.7723586699999885,
+    "cpu": 0.7589579999999999,
+    "memory": 21110784,
+    "runs": 5
+   }
+  },
+  "machine": {
+   "cpu": "Intel(R) Xeon(R) 6975P-C",
+   "cores": 4,
+   "memory": 16464277504,
+   "system": "Linux 7.0.0-1018-aws"
+  },
+  "scale": 1.0
+ },
+ {
+  "name": "Search everywhere",
+  "inputs": [
+   "reviews"
+  ],
+  "bytes": 545899133,
+  "commands": {
+   "xsv": "search refund {0}",
+   "qsv": "search refund {0}",
+   "qsv, index": "search refund {0}",
+   "xan": "search -p refund {0}",
+   "zsv": "select --parser fast -W --parallel -s refund {0}",
+   "dsv": "search refund {0}"
+  },
+  "tools": {
+   "bsv": {
+    "wall": 0.05218037099996309,
+    "fastest": 0.050861602999930255,
+    "slowest": 0.05385348899994824,
+    "cpu": 0.19805599999999998,
+    "memory": 550420480,
+    "runs": 5
+   },
+   "xsv": {
+    "wall": 0.7212436220000882,
+    "fastest": 0.7100737790000267,
+    "slowest": 0.7346226119999528,
+    "cpu": 0.720812,
+    "memory": 21512192,
+    "runs": 5
+   },
+   "qsv": {
+    "wall": 0.5722897770000372,
+    "fastest": 0.5600174319999951,
+    "slowest": 0.5766467149999244,
+    "cpu": 0.5721999999999999,
+    "memory": 34324480,
+    "runs": 5
+   },
+   "qsv, index": {
+    "wall": 0.29999803300006533,
+    "fastest": 0.2909345049999956,
+    "slowest": 0.30568806399992354,
+    "cpu": 1.114533,
+    "memory": 44269568,
+    "runs": 5
+   },
+   "xan": {
+    "wall": 1.0924057139999377,
+    "fastest": 1.0665898839999954,
+    "slowest": 1.1210699920000025,
+    "cpu": 4.2404969999999995,
+    "memory": 21512192,
+    "runs": 5
+   },
+   "zsv": {
+    "wall": 0.1568382319999273,
+    "fastest": 0.1502401650000138,
+    "slowest": 0.15748027600000114,
+    "cpu": 0.61208,
+    "memory": 21512192,
+    "runs": 5
+   },
+   "dsv": {
+    "wall": 0.6150952929999676,
+    "fastest": 0.6013175489999867,
+    "slowest": 0.6254053599999452,
+    "cpu": 0.614707,
+    "memory": 21512192,
+    "runs": 5
+   }
+  },
+  "machine": {
+   "cpu": "AMD EPYC 9V45 96-Core Processor",
+   "cores": 4,
+   "memory": 16760320000,
+   "system": "Linux 7.0.0-1020-azure"
+  },
+  "scale": 1.0
+ },
+ {
+  "name": "Frequencies of one column",
+  "inputs": [
+   "orders"
+  ],
+  "bytes": 405732077,
+  "commands": {
+   "xsv": "frequency -s city {0}",
+   "xsv, index": "frequency -s city {0}",
+   "qsv": "frequency -s city {0}",
+   "qsv, index": "frequency -s city {0}",
+   "xan": "freq -p -s city {0}",
+   "csvtk": "freq -f city -nr {0}",
+   "dsv": "frequency -s city {0}",
+   "dsv, index": "frequency -s city {0}"
+  },
+  "tools": {
+   "bsv": {
+    "wall": 0.07678785600000992,
+    "fastest": 0.0763773900000615,
+    "slowest": 0.07848432299999786,
+    "cpu": 0.296492,
+    "memory": 413196288,
+    "runs": 5
+   },
+   "xsv": {
+    "wall": 1.2394899639999721,
+    "fastest": 1.237762595999925,
+    "slowest": 1.2496005350000132,
+    "cpu": 1.2388979999999998,
+    "memory": 21270528,
+    "runs": 5
+   },
+   "xsv, index": {
+    "wall": 0.5094838590000563,
+    "fastest": 0.504804560000025,
+    "slowest": 0.5366501699999162,
+    "cpu": 1.9966739999999998,
+    "memory": 22093824,
+    "runs": 5
+   },
+   "qsv": {
+    "wall": 0.7800844429999643,
+    "fastest": 0.7797658150000188,
+    "slowest": 0.7832480740000847,
+    "cpu": 0.7803929999999999,
+    "memory": 35778560,
+    "runs": 5
+   },
+   "qsv, index": {
+    "wall": 0.3113889350000818,
+    "fastest": 0.31122806799999125,
+    "slowest": 0.3163884189999635,
+    "cpu": 1.195092,
+    "memory": 39403520,
+    "runs": 5
+   },
+   "xan": {
+    "wall": 0.14514707500006807,
+    "fastest": 0.1437907440000572,
+    "slowest": 0.14559162299997297,
+    "cpu": 0.556066,
+    "memory": 21270528,
+    "runs": 5
+   },
+   "csvtk": {
+    "wall": 2.4518483519999563,
+    "fastest": 2.409500438000009,
+    "slowest": 2.483966104999922,
+    "cpu": 3.852651,
+    "memory": 27041792,
+    "runs": 5
+   },
+   "dsv": {
+    "wall": 1.1587105009999732,
+    "fastest": 1.156369523999956,
+    "slowest": 1.1686097280000922,
+    "cpu": 1.158163,
+    "memory": 21270528,
+    "runs": 5
+   },
+   "dsv, index": {
+    "wall": 0.49255943499997557,
+    "fastest": 0.47585895900010655,
+    "slowest": 0.5669395389999181,
+    "cpu": 1.912534,
+    "memory": 21295104,
+    "runs": 5
+   }
+  },
+  "machine": {
+   "cpu": "Intel(R) Xeon(R) 6975P-C",
+   "cores": 4,
+   "memory": 16464269312,
+   "system": "Linux 7.0.0-1018-aws"
+  },
+  "scale": 1.0
+ },
+ {
+  "name": "Frequencies of all columns",
+  "inputs": [
+   "orders"
+  ],
+  "bytes": 405732077,
+  "commands": {
+   "xsv": "frequency {0}",
+   "xsv, index": "frequency {0}",
+   "qsv": "frequency {0}",
+   "qsv, index": "frequency {0}",
+   "xan": "freq -p {0}",
+   "dsv": "frequency {0}",
+   "dsv, index": "frequency {0}"
+  },
+  "tools": {
+   "bsv": {
+    "wall": 0.7370947480000041,
+    "fastest": 0.7351043349999884,
+    "slowest": 0.7419908929999792,
+    "cpu": 2.808748,
+    "memory": 1158713344,
+    "runs": 5
+   },
+   "xsv": {
+    "wall": 9.622044352000017,
+    "fastest": 9.358332766999979,
+    "slowest": 9.800137952,
+    "cpu": 9.6174125,
+    "memory": 604430336,
+    "runs": 4
+   },
+   "xsv, index": {
+    "wall": 5.086276305000013,
+    "fastest": 4.986453763999975,
+    "slowest": 5.259314538000012,
+    "cpu": 15.033790999999999,
+    "memory": 810037248,
+    "runs": 5
+   },
+   "qsv": {
+    "wall": 3.4606772070000034,
+    "fastest": 3.4063954070000193,
+    "slowest": 3.5440848960000153,
+    "cpu": 3.4802920000000004,
+    "memory": 682422272,
+    "runs": 5
+   },
+   "qsv, index": {
+    "wall": 1.9994595720000063,
+    "fastest": 1.982071660999992,
+    "slowest": 2.362277223999996,
+    "cpu": 6.083155,
+    "memory": 1300942848,
+    "runs": 5
+   },
+   "xan": {
+    "wall": 3.4993713669999806,
+    "fastest": 3.3411143769999967,
+    "slowest": 4.043522282999987,
+    "cpu": 9.208879,
+    "memory": 791257088,
+    "runs": 5
+   },
+   "dsv": {
+    "wall": 8.622838373999997,
+    "fastest": 8.574764365999982,
+    "slowest": 8.929184418000006,
+    "cpu": 8.6207525,
+    "memory": 603500544,
+    "runs": 4
+   },
+   "dsv, index": {
+    "wall": 4.552895169999999,
+    "fastest": 4.519202514999989,
+    "slowest": 4.669261742000003,
+    "cpu": 13.307429,
+    "memory": 809345024,
+    "runs": 5
+   }
+  },
+  "machine": {
+   "cpu": "INTEL(R) XEON(R) PLATINUM 8573C",
+   "cores": 4,
+   "memory": 16759283712,
+   "system": "Linux 7.0.0-1020-azure"
+  },
+  "scale": 1.0
+ },
+ {
+  "name": "Statistics",
+  "inputs": [
+   "orders"
+  ],
+  "bytes": 405732077,
+  "commands": {
+   "xsv": "stats {0}",
+   "xsv, index": "stats {0}",
+   "qsv": "stats --force -c 0 {0}",
+   "qsv, index": "stats --force -c 0 {0}",
+   "xan": "stats -p {0}",
+   "dsv": "stats {0}",
+   "dsv, index": "stats {0}"
+  },
+  "tools": {
+   "bsv": {
+    "wall": 0.2284639650000031,
+    "fastest": 0.22742980800001078,
+    "slowest": 0.24671830100001557,
+    "cpu": 0.8971459999999999,
+    "memory": 419450880,
+    "runs": 5
+   },
+   "xsv": {
+    "wall": 3.7385942369999725,
+    "fastest": 3.7239748949999694,
+    "slowest": 3.7476962490000005,
+    "cpu": 3.738817,
+    "memory": 21110784,
+    "runs": 5
+   },
+   "xsv, index": {
+    "wall": 1.4916369389999886,
+    "fastest": 1.475149943999952,
+    "slowest": 1.5053882259999796,
+    "cpu": 5.847967000000001,
+    "memory": 21110784,
+    "runs": 5
+   },
+   "qsv": {
+    "wall": 2.0736587650000047,
+    "fastest": 2.0111137289999874,
+    "slowest": 2.0797442670000237,
+    "cpu": 2.937724,
+    "memory": 40607744,
+    "runs": 5
+   },
+   "qsv, index": {
+    "wall": 1.024907318999965,
+    "fastest": 1.0235551900000246,
+    "slowest": 1.0377542649999896,
+    "cpu": 4.039113,
+    "memory": 39497728,
+    "runs": 5
+   },
+   "xan": {
+    "wall": 1.226036141999998,
+    "fastest": 1.222303965000009,
+    "slowest": 1.2331550740000239,
+    "cpu": 4.85463,
+    "memory": 21110784,
+    "runs": 5
+   },
+   "dsv": {
+    "wall": 3.1798461310000334,
+    "fastest": 3.161792661999982,
+    "slowest": 3.1916569059999915,
+    "cpu": 3.179936,
+    "memory": 21110784,
+    "runs": 5
+   },
+   "dsv, index": {
+    "wall": 1.2759933000000387,
+    "fastest": 1.264078995999995,
+    "slowest": 1.3281322229999546,
+    "cpu": 5.036511,
+    "memory": 21110784,
+    "runs": 5
+   }
+  },
+  "machine": {
+   "cpu": "Intel(R) Xeon(R) 6975P-C",
+   "cores": 4,
+   "memory": 16464277504,
+   "system": "Linux 7.0.0-1018-aws"
+  },
+  "scale": 1.0
+ },
+ {
+  "name": "Statistics, all of them",
+  "inputs": [
+   "orders"
+  ],
+  "bytes": 405732077,
+  "commands": {
+   "xsv": "stats --everything {0}",
+   "xsv, index": "stats --everything {0}",
+   "qsv": "stats --everything --force -c 0 {0}",
+   "qsv, index": "stats --everything --force -c 0 {0}",
+   "xan": "stats -A -p {0}",
+   "dsv": "stats --everything {0}",
+   "dsv, index": "stats --everything {0}"
+  },
+  "tools": {
+   "bsv": {
+    "wall": 0.9017709029999423,
+    "fastest": 0.8760069620000195,
+    "slowest": 1.0331681180000487,
+    "cpu": 3.215218,
+    "memory": 1446842368,
+    "runs": 5
+   },
+   "xsv": {
+    "wall": 17.59714942100004,
+    "fastest": 17.51218093400007,
+    "slowest": 17.68211790800001,
+    "cpu": 48.2238215,
+    "memory": 3404128256,
+    "runs": 2
+   },
+   "xsv, index": {
+    "wall": 18.401200457000073,
+    "fastest": 18.366691427000205,
+    "slowest": 18.43570948699994,
+    "cpu": 62.5636055,
+    "memory": 3304239104,
+    "runs": 2
+   },
+   "qsv": {
+    "wall": 5.712543250999943,
+    "fastest": 5.237901326999918,
+    "slowest": 6.162595683000063,
+    "cpu": 6.559139999999999,
+    "memory": 840503296,
+    "runs": 5
+   },
+   "qsv, index": {
+    "wall": 2.623395675999973,
+    "fastest": 2.5266555389998757,
+    "slowest": 2.862813877000008,
+    "cpu": 9.019185,
+    "memory": 1409093632,
+    "runs": 5
+   },
+   "xan": {
+    "wall": 6.601991072000146,
+    "fastest": 6.542015994000167,
+    "slowest": 6.807449628000086,
+    "cpu": 17.001274000000002,
+    "memory": 1285689344,
+    "runs": 5
+   },
+   "dsv": {
+    "wall": 17.18603300549995,
+    "fastest": 17.118454949999887,
+    "slowest": 17.253611061000015,
+    "cpu": 48.9506985,
+    "memory": 3368583168,
+    "runs": 2
+   },
+   "dsv, index": {
+    "wall": 18.183867065499953,
+    "fastest": 17.842047716000025,
+    "slowest": 18.525686414999882,
+    "cpu": 62.3571185,
+    "memory": 3391303680,
+    "runs": 2
+   }
+  },
+  "machine": {
+   "cpu": "AMD EPYC 9V45 96-Core Processor",
+   "cores": 4,
+   "memory": 16760320000,
+   "system": "Linux 7.0.0-1020-azure"
+  },
+  "scale": 1.0
+ },
+ {
+  "name": "Sort by text",
+  "inputs": [
+   "orders"
+  ],
+  "bytes": 405732077,
+  "commands": {
+   "xsv": "sort -s city,name {0}",
+   "qsv": "sort -s city,name {0}",
+   "xan": "sort -p -s city,name {0}",
+   "csvtk": "sort -k city -k name {0}",
+   "dsv": "sort -s city,name {0}"
+  },
+  "tools": {
+   "bsv": {
+    "wall": 0.5108774650000214,
+    "fastest": 0.5038704510000116,
+    "slowest": 0.5485668460000852,
+    "cpu": 1.956804,
+    "memory": 908902400,
+    "runs": 5
+   },
+   "xsv": {
+    "wall": 9.438176559499937,
+    "fastest": 9.295212434000064,
+    "slowest": 9.476051068999936,
+    "cpu": 9.4369305,
+    "memory": 2101030912,
+    "runs": 4
+   },
+   "qsv": {
+    "wall": 7.223498768000013,
+    "fastest": 7.047948001999998,
+    "slowest": 7.3860216429999355,
+    "cpu": 17.138377000000002,
+    "memory": 1437679616,
+    "runs": 5
+   },
+   "xan": {
+    "wall": 5.6178622929999165,
+    "fastest": 5.526196722999998,
+    "slowest": 5.696578294999995,
+    "cpu": 12.2124,
+    "memory": 1693192192,
+    "runs": 5
+   },
+   "csvtk": {
+    "wall": 7.417294657999946,
+    "fastest": 7.358013658000004,
+    "slowest": 7.534259460000044,
+    "cpu": 16.188051,
+    "memory": 1667555328,
+    "runs": 5
+   },
+   "dsv": {
+    "wall": 9.081613201500033,
+    "fastest": 8.99275250800008,
+    "slowest": 9.182578600999932,
+    "cpu": 9.080455500000001,
+    "memory": 1432543232,
+    "runs": 4
+   }
+  },
+  "machine": {
+   "cpu": "Intel(R) Xeon(R) 6975P-C",
+   "cores": 4,
+   "memory": 16464269312,
+   "system": "Linux 7.0.0-1018-aws"
+  },
+  "scale": 1.0
+ },
+ {
+  "name": "Sort by number",
+  "inputs": [
+   "orders"
+  ],
+  "bytes": 405732077,
+  "commands": {
+   "xsv": "sort -N -R -s amount {0}",
+   "qsv": "sort -N -R -s amount {0}",
+   "xan": "sort -p -N -R -s amount {0}",
+   "csvtk": "sort -k amount:nr {0}",
+   "dsv": "sort -N -R -s amount {0}"
+  },
+  "tools": {
+   "bsv": {
+    "wall": 0.47703025500004514,
+    "fastest": 0.4670457379999675,
+    "slowest": 0.4792804919999867,
+    "cpu": 1.818271,
+    "memory": 852189184,
+    "runs": 5
+   },
+   "xsv": {
+    "wall": 18.115018981499986,
+    "fastest": 17.978839219999998,
+    "slowest": 18.251198742999975,
+    "cpu": 18.1138165,
+    "memory": 2101030912,
+    "runs": 2
+   },
+   "qsv": {
+    "wall": 9.43001346699998,
+    "fastest": 9.418513314999984,
+    "slowest": 9.43382427900002,
+    "cpu": 25.2278375,
+    "memory": 1437081600,
+    "runs": 4
+   },
+   "xan": {
+    "wall": 6.395817293999983,
+    "fastest": 6.365907987000014,
+    "slowest": 6.45665332599998,
+    "cpu": 15.839621000000001,
+    "memory": 1693396992,
+    "runs": 5
+   },
+   "csvtk": {
+    "wall": 11.362061917999995,
+    "fastest": 10.756077828999992,
+    "slowest": 11.370331157999999,
+    "cpu": 24.233211,
+    "memory": 1571717120,
+    "runs": 3
+   },
+   "dsv": {
+    "wall": 15.489555502999963,
+    "fastest": 15.481786971999952,
+    "slowest": 15.497324033999973,
+    "cpu": 15.487740500000001,
+    "memory": 1432522752,
+    "runs": 2
+   }
+  },
+  "machine": {
+   "cpu": "INTEL(R) XEON(R) PLATINUM 8573C",
+   "cores": 4,
+   "memory": 16759283712,
+   "system": "Linux 7.0.0-1020-azure"
+  },
+  "scale": 1.0
+ },
+ {
+  "name": "Join with a small table",
+  "inputs": [
+   "orders",
+   "customers"
+  ],
+  "bytes": 431536465,
+  "commands": {
+   "xsv": "join customer {0} id {1}",
+   "qsv": "join customer {0} id {1}",
+   "qsv joinp": "joinp customer {0} id {1}",
+   "xan": "join id {1} customer {0}",
+   "csvtk": "join -f customer;id {0} {1}",
+   "dsv": "join customer {0} id {1}"
+  },
+  "tools": {
+   "bsv": {
+    "wall": 0.1766551419999587,
+    "fastest": 0.17222866200000908,
+    "slowest": 0.1786291399999982,
+    "cpu": 0.6881219999999999,
+    "memory": 482926592,
+    "runs": 5
+   },
+   "xsv": {
+    "wall": 7.84048636350002,
+    "fastest": 7.735622586000034,
+    "slowest": 8.105445740999983,
+    "cpu": 7.8391595,
+    "memory": 110886912,
+    "runs": 4
+   },
+   "qsv": {
+    "wall": 26.29210500299999,
+    "fastest": 26.136793787999977,
+    "slowest": 26.447416218,
+    "cpu": 26.29242,
+    "memory": 124026880,
+    "runs": 2
+   },
+   "qsv joinp": {
+    "wall": 1.5384083249999776,
+    "fastest": 1.5119397810000237,
+    "slowest": 1.5535910369999897,
+    "cpu": 5.272985,
+    "memory": 1568579584,
+    "runs": 5
+   },
+   "xan": {
+    "wall": 3.353861165000012,
+    "fastest": 3.3315413379999654,
+    "slowest": 3.3574349719999645,
+    "cpu": 3.353272,
+    "memory": 187871232,
+    "runs": 5
+   },
+   "csvtk": {
+    "wall": 8.239349818999983,
+    "fastest": 8.088128272999995,
+    "slowest": 8.323655383000016,
+    "cpu": 11.873463000000001,
+    "memory": 3917914112,
+    "runs": 4
+   },
+   "dsv": {
+    "wall": 7.755008578999991,
+    "fastest": 7.691950706,
+    "slowest": 7.9575864590000265,
+    "cpu": 7.753369,
+    "memory": 109879296,
+    "runs": 4
+   }
+  },
+  "machine": {
+   "cpu": "Intel(R) Xeon(R) 6975P-C",
+   "cores": 4,
+   "memory": 16464277504,
+   "system": "Linux 7.0.0-1018-aws"
+  },
+  "scale": 1.0
+ },
+ {
+  "name": "Join two large tables",
+  "inputs": [
+   "orders",
+   "payments"
+  ],
+  "bytes": 539629257,
+  "commands": {
+   "xsv": "join id {0} order {1}",
+   "qsv": "join id {0} order {1}",
+   "qsv joinp": "joinp id {0} order {1}",
+   "xan": "join id {0} order {1}",
+   "csvtk": "join -f id;order {0} {1}",
+   "dsv": "join id {0} order {1}"
+  },
+  "tools": {
+   "bsv": {
+    "wall": 0.3404470030000084,
+    "fastest": 0.3195412509999187,
+    "slowest": 0.38365000099997815,
+    "cpu": 1.174267,
+    "memory": 883286016,
+    "runs": 5
+   },
+   "xsv": {
+    "wall": 15.031988459000104,
+    "fastest": 14.957106905000046,
+    "slowest": 15.080489831000023,
+    "cpu": 15.028666,
+    "memory": 1355812864,
+    "runs": 3
+   },
+   "qsv": {
+    "wall": 30.716118843000004,
+    "fastest": 30.716118843000004,
+    "slowest": 30.716118843000004,
+    "cpu": 30.753084,
+    "memory": 1406111744,
+    "runs": 1
+   },
+   "qsv joinp": {
+    "wall": 1.4319753120000769,
+    "fastest": 1.3863827140000922,
+    "slowest": 1.4701481700001295,
+    "cpu": 4.946519,
+    "memory": 1661870080,
+    "runs": 5
+   },
+   "xan": {
+    "wall": 8.727066781999952,
+    "fastest": 8.459019219000083,
+    "slowest": 8.814514032000034,
+    "cpu": 8.719421,
+    "memory": 2665525248,
+    "runs": 4
+   },
+   "csvtk": {
+    "wall": 13.574430433000089,
+    "fastest": 12.854146875000197,
+    "slowest": 13.625318373000027,
+    "cpu": 18.042289,
+    "memory": 5209112576,
+    "runs": 3
+   },
+   "dsv": {
+    "wall": 15.00299337350009,
+    "fastest": 14.968184614000165,
+    "slowest": 15.037802133000014,
+    "cpu": 14.987984999999998,
+    "memory": 1354776576,
+    "runs": 2
+   }
+  },
+  "machine": {
+   "cpu": "AMD EPYC 9V45 96-Core Processor",
+   "cores": 4,
+   "memory": 16760320000,
+   "system": "Linux 7.0.0-1020-azure"
+  },
+  "scale": 1.0
+ },
+ {
+  "name": "Slice from the middle",
+  "inputs": [
+   "orders"
+  ],
+  "bytes": 405732077,
+  "commands": {
+   "xsv": "slice -s {half} -l 100000 {0}",
+   "qsv": "slice -s {half} -l 100000 {0}",
+   "xan": "slice -s {half} -l 100000 {0}",
+   "dsv": "slice -s {half} -l 100000 {0}"
+  },
+  "tools": {
+   "bsv": {
+    "wall": 0.013959466999949655,
+    "fastest": 0.013020860999972683,
+    "slowest": 0.014200541000036537,
+    "cpu": 0.042227999999999995,
+    "memory": 236867584,
+    "runs": 5
+   },
+   "xsv": {
+    "wall": 0.45491778400003113,
+    "fastest": 0.4515654119999226,
+    "slowest": 0.46094811700004357,
+    "cpu": 0.454405,
+    "memory": 21397504,
+    "runs": 5
+   },
+   "qsv": {
+    "wall": 0.8186063009999316,
+    "fastest": 0.8137507159999586,
+    "slowest": 0.8208130629999459,
+    "cpu": 0.818449,
+    "memory": 33816576,
+    "runs": 5
+   },
+   "xan": {
+    "wall": 0.15868073199999344,
+    "fastest": 0.15803389799998513,
+    "slowest": 0.15921924999997827,
+    "cpu": 0.158165,
+    "memory": 21397504,
+    "runs": 5
+   },
+   "dsv": {
+    "wall": 0.44036430699998164,
+    "fastest": 0.43664240100008556,
+    "slowest": 0.4427437919999875,
+    "cpu": 0.439896,
+    "memory": 21397504,
+    "runs": 5
+   }
+  },
+  "machine": {
+   "cpu": "Intel(R) Xeon(R) 6975P-C",
+   "cores": 4,
+   "memory": 16464269312,
+   "system": "Linux 7.0.0-1018-aws"
+  },
+  "scale": 1.0
+ },
+ {
+  "name": "Align in a table",
+  "inputs": [
+   "customers"
+  ],
+  "bytes": 25804388,
+  "commands": {
+   "xsv": "table {0}",
+   "qsv": "table {0}",
+   "csvtk": "pretty {0}",
+   "dsv": "table {0}"
+  },
+  "tools": {
+   "bsv": {
+    "wall": 0.04003095199999507,
+    "fastest": 0.039414768000028744,
+    "slowest": 0.0414066289999937,
+    "cpu": 0.119726,
+    "memory": 53157888,
+    "runs": 5
+   },
+   "xsv": {
+    "wall": 0.44438118400000803,
+    "fastest": 0.4441242369999827,
+    "slowest": 0.447920472000078,
+    "cpu": 0.443965,
+    "memory": 21618688,
+    "runs": 5
+   },
+   "qsv": {
+    "wall": 0.38804349099996216,
+    "fastest": 0.3775553180000202,
+    "slowest": 0.39102655400000685,
+    "cpu": 0.388034,
+    "memory": 202657792,
+    "runs": 5
+   },
+   "csvtk": {
+    "wall": 0.8500246759999754,
+    "fastest": 0.8423532599999817,
+    "slowest": 0.8568014349999657,
+    "cpu": 1.3656800000000002,
+    "memory": 25194496,
+    "runs": 5
+   },
+   "dsv": {
+    "wall": 0.47671874200000275,
+    "fastest": 0.46969985399999814,
+    "slowest": 0.48404881500005104,
+    "cpu": 0.4763299999999999,
+    "memory": 149590016,
+    "runs": 5
+   }
+  },
+  "machine": {
+   "cpu": "INTEL(R) XEON(R) PLATINUM 8573C",
+   "cores": 4,
+   "memory": 16759283712,
+   "system": "Linux 7.0.0-1020-azure"
+  },
+  "scale": 1.0
+ }
+]

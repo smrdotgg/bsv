@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="700" viewBox="0 0 860 700" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" role="img" aria-label="How many times as fast as xsv bsv and the next fastest program are, for 14 tasks">
+<rect width="860" height="700" fill="#0d1117"/>
+<rect x="300" y="19" width="12" height="12" rx="3" fill="#338ced"/>
+<text x="318" y="30" fill="#efefef" font-size="13" >bsv</text>
+<rect x="364" y="19" width="12" height="12" rx="3" fill="#6b6b6b"/>
+<text x="382" y="30" fill="#efefef" font-size="13" >the fastest of the others</text>
+<text x="8" y="67" fill="#efefef" font-size="14" font-weight="600">Count records</text>
+<text x="8" y="84" fill="#9c9c9c" font-size="11.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">count</text>
+<path d="M300 56h356.6a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-356.6z" fill="#338ced"/>
+<text x="666.6" y="66.5" fill="#efefef" font-size="12" font-weight="600">37×</text>
+<path d="M300 71h197.2a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-197.2z" fill="#6b6b6b"/>
+<text x="507.2" y="81.5" fill="#9c9c9c" font-size="11.5" >21× zsv</text>
+<text x="8" y="113" fill="#efefef" font-size="14" font-weight="600">Count records with quotes</text>
+<text x="8" y="130" fill="#9c9c9c" font-size="11.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">count</text>
+<path d="M300 102h212.0a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-212.0z" fill="#338ced"/>
+<text x="522.0" y="112.5" fill="#efefef" font-size="12" font-weight="600">22×</text>
+<path d="M300 117h148.0a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-148.0z" fill="#6b6b6b"/>
+<text x="458.0" y="127.5" fill="#9c9c9c" font-size="11.5" >16× zsv</text>
+<text x="8" y="159" fill="#efefef" font-size="14" font-weight="600">Select two columns</text>
+<text x="8" y="176" fill="#9c9c9c" font-size="11.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">select city,amount</text>
+<path d="M300 148h147.2a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-147.2z" fill="#338ced"/>
+<text x="457.2" y="158.5" fill="#efefef" font-size="12" font-weight="600">16×</text>
+<path d="M300 163h56.6a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-56.6z" fill="#6b6b6b"/>
+<text x="366.6" y="173.5" fill="#9c9c9c" font-size="11.5" >6.3× zsv</text>
+<text x="8" y="205" fill="#efefef" font-size="14" font-weight="600">Select from quoted text</text>
+<text x="8" y="222" fill="#9c9c9c" font-size="11.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">select id,text</text>
+<path d="M300 194h87.4a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-87.4z" fill="#338ced"/>
+<text x="397.4" y="204.5" fill="#efefef" font-size="12" font-weight="600">9.4×</text>
+<path d="M300 209h24.6a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-24.6z" fill="#6b6b6b"/>
+<text x="334.6" y="219.5" fill="#9c9c9c" font-size="11.5" >2.9× xan</text>
+<text x="8" y="251" fill="#efefef" font-size="14" font-weight="600">Commas to tabs</text>
+<text x="8" y="268" fill="#9c9c9c" font-size="11.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">fmt -t &#x27;\t&#x27;</text>
+<path d="M300 240h245.5a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-245.5z" fill="#338ced"/>
+<text x="555.5" y="250.5" fill="#efefef" font-size="12" font-weight="600">26×</text>
+<path d="M300 255h73.5a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-73.5z" fill="#6b6b6b"/>
+<text x="383.5" y="265.5" fill="#9c9c9c" font-size="11.5" >8.0× tr</text>
+<text x="8" y="297" fill="#efefef" font-size="14" font-weight="600">Search a column</text>
+<text x="8" y="314" fill="#9c9c9c" font-size="11.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">search -s city ^San</text>
+<path d="M300 286h161.8a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-161.8z" fill="#338ced"/>
+<text x="471.8" y="296.5" fill="#efefef" font-size="12" font-weight="600">17×</text>
+<path d="M300 301h11.9a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-11.9z" fill="#6b6b6b"/>
+<text x="321.9" y="311.5" fill="#9c9c9c" font-size="11.5" >1.64× qsv, index</text>
+<text x="8" y="343" fill="#efefef" font-size="14" font-weight="600">Frequencies of one column</text>
+<text x="8" y="360" fill="#9c9c9c" font-size="11.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">frequency -s city</text>
+<path d="M300 332h152.4a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-152.4z" fill="#338ced"/>
+<text x="462.4" y="342.5" fill="#efefef" font-size="12" font-weight="600">16×</text>
+<path d="M300 347h78.7a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-78.7z" fill="#6b6b6b"/>
+<text x="388.7" y="357.5" fill="#9c9c9c" font-size="11.5" >8.5× xan</text>
+<text x="8" y="389" fill="#efefef" font-size="14" font-weight="600">Frequencies of all columns</text>
+<text x="8" y="406" fill="#9c9c9c" font-size="11.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">frequency</text>
+<path d="M300 378h122.5a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-122.5z" fill="#338ced"/>
+<text x="432.5" y="388.5" fill="#efefef" font-size="12" font-weight="600">13×</text>
+<path d="M300 393h42.6a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-42.6z" fill="#6b6b6b"/>
+<text x="352.6" y="403.5" fill="#9c9c9c" font-size="11.5" >4.8× qsv, index</text>
+<text x="8" y="435" fill="#efefef" font-size="14" font-weight="600">Statistics</text>
+<text x="8" y="452" fill="#9c9c9c" font-size="11.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">stats</text>
+<path d="M300 424h154.5a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-154.5z" fill="#338ced"/>
+<text x="464.5" y="434.5" fill="#efefef" font-size="12" font-weight="600">16×</text>
+<path d="M300 439h31.3a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-31.3z" fill="#6b6b6b"/>
+<text x="341.3" y="449.5" fill="#9c9c9c" font-size="11.5" >3.6× qsv, index</text>
+<text x="8" y="481" fill="#efefef" font-size="14" font-weight="600">Statistics, all of them</text>
+<text x="8" y="498" fill="#9c9c9c" font-size="11.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">stats --everything</text>
+<path d="M300 470h185.1a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-185.1z" fill="#338ced"/>
+<text x="495.1" y="480.5" fill="#efefef" font-size="12" font-weight="600">20×</text>
+<path d="M300 485h61.0a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-61.0z" fill="#6b6b6b"/>
+<text x="371.0" y="495.5" fill="#9c9c9c" font-size="11.5" >6.7× qsv, index</text>
+<text x="8" y="527" fill="#efefef" font-size="14" font-weight="600">Sort by text</text>
+<text x="8" y="544" fill="#9c9c9c" font-size="11.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">sort -s city,name</text>
+<path d="M300 516h175.0a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-175.0z" fill="#338ced"/>
+<text x="485.0" y="526.5" fill="#efefef" font-size="12" font-weight="600">18×</text>
+<path d="M300 531h12.3a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-12.3z" fill="#6b6b6b"/>
+<text x="322.3" y="541.5" fill="#9c9c9c" font-size="11.5" >1.68× xan</text>
+<text x="8" y="573" fill="#efefef" font-size="14" font-weight="600">Sort by number</text>
+<text x="8" y="590" fill="#9c9c9c" font-size="11.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">sort -N -R -s amount</text>
+<path d="M300 562h363.9a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-363.9z" fill="#338ced"/>
+<text x="673.9" y="572.5" fill="#efefef" font-size="12" font-weight="600">38×</text>
+<path d="M300 577h23.4a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-23.4z" fill="#6b6b6b"/>
+<text x="333.4" y="587.5" fill="#9c9c9c" font-size="11.5" >2.8× xan</text>
+<text x="8" y="619" fill="#efefef" font-size="14" font-weight="600">Join with a small table</text>
+<text x="8" y="636" fill="#9c9c9c" font-size="11.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">join customer id</text>
+<path d="M300 608h426.0a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-426.0z" fill="#338ced"/>
+<text x="736.0" y="618.5" fill="#efefef" font-size="12" font-weight="600">44×</text>
+<path d="M300 623h45.4a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-45.4z" fill="#6b6b6b"/>
+<text x="355.4" y="633.5" fill="#9c9c9c" font-size="11.5" >5.1× qsv joinp</text>
+<text x="8" y="665" fill="#efefef" font-size="14" font-weight="600">Join two large tables</text>
+<text x="8" y="682" fill="#9c9c9c" font-size="11.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">join id order</text>
+<path d="M300 654h423.8a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-423.8z" fill="#338ced"/>
+<text x="733.8" y="664.5" fill="#efefef" font-size="12" font-weight="600">44×</text>
+<path d="M300 669h97.7a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-97.7z" fill="#6b6b6b"/>
+<text x="407.7" y="679.5" fill="#9c9c9c" font-size="11.5" >10× qsv joinp</text>
+<line x1="299.5" x2="299.5" y1="48" y2="690" stroke="#2b3038"/>
+</svg>

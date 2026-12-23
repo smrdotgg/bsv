@@ -1,0 +1,1453 @@
+[
+ {
+  "name": "Count records",
+  "inputs": [
+   "orders"
+  ],
+  "bytes": 405732077,
+  "commands": {
+   "xsv": "count {0}",
+   "qsv": "count {0}",
+   "xan": "count -p {0}",
+   "zsv": "count --parser fast --parallel {0}",
+   "csvtk": "nrow {0}",
+   "wc": "-l {0}",
+   "dsv": "count {0}"
+  },
+  "tools": {
+   "bsv": {
+    "wall": 0.044741708000003655,
+    "fastest": 0.03692958300001692,
+    "slowest": 0.15798200000000406,
+    "cpu": 0.10384099999999999,
+    "memory": 408846336,
+    "runs": 5
+   },
+   "xsv": {
+    "wall": 0.9243732910000091,
+    "fastest": 0.8958654170000102,
+    "slowest": 1.0081680840000047,
+    "cpu": 0.9162299999999999,
+    "memory": 4292608,
+    "runs": 5
+   },
+   "qsv": {
+    "wall": 0.7498567920000028,
+    "fastest": 0.5680572919999918,
+    "slowest": 0.8560964159999997,
+    "cpu": 1.394593,
+    "memory": 438845440,
+    "runs": 5
+   },
+   "xan": {
+    "wall": 0.13079608299997858,
+    "fastest": 0.0994371660000013,
+    "slowest": 0.17509795899999858,
+    "cpu": 0.25794300000000003,
+    "memory": 8896512,
+    "runs": 5
+   },
+   "zsv": {
+    "wall": 0.0767841250000032,
+    "fastest": 0.07466854199999773,
+    "slowest": 0.10402754200001141,
+    "cpu": 0.19600399999999998,
+    "memory": 2408448,
+    "runs": 5
+   },
+   "csvtk": {
+    "wall": 3.8426690840000077,
+    "fastest": 3.298582042000021,
+    "slowest": 4.9543575,
+    "cpu": 5.388267,
+    "memory": 26443776,
+    "runs": 5
+   },
+   "wc": {
+    "wall": 0.5647040839999988,
+    "fastest": 0.5406498330000034,
+    "slowest": 0.6223698330000076,
+    "cpu": 0.562112,
+    "memory": 2523136,
+    "runs": 5
+   },
+   "dsv": {
+    "wall": 0.979651041000011,
+    "fastest": 0.889154542,
+    "slowest": 1.0145499580000035,
+    "cpu": 0.9715909999999999,
+    "memory": 2883584,
+    "runs": 5
+   }
+  },
+  "machine": {
+   "cpu": "Apple M1 (Virtual)",
+   "cores": 3,
+   "memory": 7516192768,
+   "system": "Darwin 24.6.0"
+  },
+  "scale": 1.0
+ },
+ {
+  "name": "Count records with quotes",
+  "inputs": [
+   "reviews"
+  ],
+  "bytes": 545899133,
+  "commands": {
+   "xsv": "count {0}",
+   "qsv": "count {0}",
+   "xan": "count -p {0}",
+   "zsv": "count --parser fast --parallel {0}",
+   "csvtk": "nrow {0}",
+   "dsv": "count {0}"
+  },
+  "tools": {
+   "bsv": {
+    "wall": 0.06863937500000361,
+    "fastest": 0.06042033299999616,
+    "slowest": 0.078157707999992,
+    "cpu": 0.150644,
+    "memory": 549060608,
+    "runs": 5
+   },
+   "xsv": {
+    "wall": 0.7980935410000001,
+    "fastest": 0.7668474999999972,
+    "slowest": 0.8436445419999927,
+    "cpu": 0.784173,
+    "memory": 4276224,
+    "runs": 5
+   },
+   "qsv": {
+    "wall": 0.7173183340000264,
+    "fastest": 0.710934457999997,
+    "slowest": 1.1888402090000056,
+    "cpu": 1.673538,
+    "memory": 579420160,
+    "runs": 5
+   },
+   "xan": {
+    "wall": 0.19858383400000434,
+    "fastest": 0.17401179099999808,
+    "slowest": 0.21860604100001524,
+    "cpu": 0.46279099999999995,
+    "memory": 8257536,
+    "runs": 5
+   },
+   "zsv": {
+    "wall": 0.09114983299998869,
+    "fastest": 0.08772683300000494,
+    "slowest": 0.1093281659999974,
+    "cpu": 0.23393999999999998,
+    "memory": 2375680,
+    "runs": 5
+   },
+   "csvtk": {
+    "wall": 1.8418301250000013,
+    "fastest": 1.8152837089999991,
+    "slowest": 1.9337833339999975,
+    "cpu": 2.734689,
+    "memory": 25198592,
+    "runs": 5
+   },
+   "dsv": {
+    "wall": 0.7916731250000169,
+    "fastest": 0.7300796250000019,
+    "slowest": 0.8433661659999956,
+    "cpu": 0.7884439999999999,
+    "memory": 2883584,
+    "runs": 5
+   }
+  },
+  "machine": {
+   "cpu": "Apple M1 (Virtual)",
+   "cores": 3,
+   "memory": 7516192768,
+   "system": "Darwin 24.6.0"
+  },
+  "scale": 1.0
+ },
+ {
+  "name": "Select two columns",
+  "inputs": [
+   "orders"
+  ],
+  "bytes": 405732077,
+  "commands": {
+   "xsv": "select city,amount {0}",
+   "qsv": "select city,amount {0}",
+   "xan": "select city,amount {0}",
+   "zsv": "select --parser fast -W --parallel {0} -- city amount",
+   "csvtk": "cut -f city,amount {0}",
+   "cut": "-d, -f5,8 {0}",
+   "dsv": "select city,amount {0}"
+  },
+  "tools": {
+   "bsv": {
+    "wall": 0.08327141700000595,
+    "fastest": 0.07591362499999832,
+    "slowest": 0.10049950000001218,
+    "cpu": 0.228265,
+    "memory": 412221440,
+    "runs": 5
+   },
+   "xsv": {
+    "wall": 0.9266186670000138,
+    "fastest": 0.8362722920000181,
+    "slowest": 1.0334902919999962,
+    "cpu": 0.91186,
+    "memory": 4358144,
+    "runs": 5
+   },
+   "qsv": {
+    "wall": 0.9301248329999936,
+    "fastest": 0.8426169169999866,
+    "slowest": 1.0075793329999954,
+    "cpu": 0.911979,
+    "memory": 21348352,
+    "runs": 5
+   },
+   "xan": {
+    "wall": 0.5019956250000064,
+    "fastest": 0.4235237500000153,
+    "slowest": 0.5095029579999988,
+    "cpu": 0.44806,
+    "memory": 8388608,
+    "runs": 5
+   },
+   "zsv": {
+    "wall": 0.20971054199999628,
+    "fastest": 0.18253129199999307,
+    "slowest": 0.23515591700001437,
+    "cpu": 0.471734,
+    "memory": 20152320,
+    "runs": 5
+   },
+   "csvtk": {
+    "wall": 2.9001745409999984,
+    "fastest": 2.5324360839999827,
+    "slowest": 3.2773306250000047,
+    "cpu": 4.678158,
+    "memory": 28835840,
+    "runs": 5
+   },
+   "cut": {
+    "wall": 6.357660667000005,
+    "fastest": 5.995796540999976,
+    "slowest": 6.720975209000002,
+    "cpu": 6.261414,
+    "memory": 1474560,
+    "runs": 5
+   },
+   "dsv": {
+    "wall": 1.0731802920000177,
+    "fastest": 0.8718595420000099,
+    "slowest": 1.1217330409999988,
+    "cpu": 1.01551,
+    "memory": 2850816,
+    "runs": 5
+   }
+  },
+  "machine": {
+   "cpu": "Apple M1 (Virtual)",
+   "cores": 3,
+   "memory": 7516192768,
+   "system": "Darwin 24.6.0"
+  },
+  "scale": 1.0
+ },
+ {
+  "name": "Reorder all columns",
+  "inputs": [
+   "orders"
+  ],
+  "bytes": 405732077,
+  "commands": {
+   "xsv": "select 12-1 {0}",
+   "qsv": "select 12-1 {0}",
+   "xan": "select 11:0 {0}",
+   "csvtk": "cut -f 12,11,10,9,8,7,6,5,4,3,2,1 {0}",
+   "dsv": "select 12-1 {0}"
+  },
+  "tools": {
+   "bsv": {
+    "wall": 0.14051637499999003,
+    "fastest": 0.12597312500000157,
+    "slowest": 0.16229924999998957,
+    "cpu": 0.34851,
+    "memory": 422526976,
+    "runs": 5
+   },
+   "xsv": {
+    "wall": 1.9444829169999878,
+    "fastest": 1.8157240419999994,
+    "slowest": 2.0173817499999984,
+    "cpu": 1.9012479999999998,
+    "memory": 4571136,
+    "runs": 5
+   },
+   "qsv": {
+    "wall": 1.9251454169999818,
+    "fastest": 1.8792350000000084,
+    "slowest": 2.0904152080000244,
+    "cpu": 1.887402,
+    "memory": 21299200,
+    "runs": 5
+   },
+   "xan": {
+    "wall": 1.0496725419999962,
+    "fastest": 1.0059044170000107,
+    "slowest": 1.1497434169999963,
+    "cpu": 1.0402479999999998,
+    "memory": 8404992,
+    "runs": 5
+   },
+   "csvtk": {
+    "wall": 4.167720124999988,
+    "fastest": 3.8823656250000056,
+    "slowest": 4.601769207999979,
+    "cpu": 7.376877,
+    "memory": 24838144,
+    "runs": 5
+   },
+   "dsv": {
+    "wall": 2.139411958000011,
+    "fastest": 1.9693594590000032,
+    "slowest": 2.2050143749999904,
+    "cpu": 2.067091,
+    "memory": 2916352,
+    "runs": 5
+   }
+  },
+  "machine": {
+   "cpu": "Apple M1 (Virtual)",
+   "cores": 3,
+   "memory": 7516192768,
+   "system": "Darwin 24.6.0"
+  },
+  "scale": 1.0
+ },
+ {
+  "name": "Select from quoted text",
+  "inputs": [
+   "reviews"
+  ],
+  "bytes": 545899133,
+  "commands": {
+   "xsv": "select id,text {0}",
+   "qsv": "select id,text {0}",
+   "xan": "select id,text {0}",
+   "zsv": "select --parser fast -W --parallel {0} -- id text",
+   "csvtk": "cut -f id,text {0}",
+   "dsv": "select id,text {0}"
+  },
+  "tools": {
+   "bsv": {
+    "wall": 0.10111033300000827,
+    "fastest": 0.09262716699998919,
+    "slowest": 0.10775779099998317,
+    "cpu": 0.280419,
+    "memory": 560562176,
+    "runs": 5
+   },
+   "xsv": {
+    "wall": 1.0450682079999751,
+    "fastest": 0.8840659580000079,
+    "slowest": 1.0643887919999884,
+    "cpu": 1.0222589999999998,
+    "memory": 4079616,
+    "runs": 5
+   },
+   "qsv": {
+    "wall": 0.8249749999999949,
+    "fastest": 0.7180844590000106,
+    "slowest": 0.8465951250000217,
+    "cpu": 0.8040369999999999,
+    "memory": 21610496,
+    "runs": 5
+   },
+   "xan": {
+    "wall": 0.39379045900000165,
+    "fastest": 0.3767827920000002,
+    "slowest": 0.5828869999999995,
+    "cpu": 0.392397,
+    "memory": 7274496,
+    "runs": 5
+   },
+   "zsv": {
+    "wall": 0.42470983399999795,
+    "fastest": 0.1962740829999916,
+    "slowest": 0.8482486249999965,
+    "cpu": 0.614606,
+    "memory": 20201472,
+    "runs": 5
+   },
+   "csvtk": {
+    "wall": 1.1952804590000028,
+    "fastest": 1.1737567499999955,
+    "slowest": 1.6556282920000172,
+    "cpu": 2.295236,
+    "memory": 28721152,
+    "runs": 5
+   },
+   "dsv": {
+    "wall": 0.8957362499999988,
+    "fastest": 0.81451899999999,
+    "slowest": 0.9657234580000136,
+    "cpu": 0.894158,
+    "memory": 2916352,
+    "runs": 5
+   }
+  },
+  "machine": {
+   "cpu": "Apple M1 (Virtual)",
+   "cores": 3,
+   "memory": 7516192768,
+   "system": "Darwin 24.6.0"
+  },
+  "scale": 1.0
+ },
+ {
+  "name": "Commas to tabs",
+  "inputs": [
+   "orders"
+  ],
+  "bytes": 405732077,
+  "commands": {
+   "xsv": "fmt -t \t {0}",
+   "qsv": "fmt -t \t {0}",
+   "xan": "fmt -t \t {0}",
+   "zsv": "2tsv --parser fast {0}",
+   "csvtk": "csv2tab {0}",
+   "tr": ", \t",
+   "dsv": "fmt -t \t {0}"
+  },
+  "tools": {
+   "bsv": {
+    "wall": 0.10186412499999165,
+    "fastest": 0.08460008300002642,
+    "slowest": 0.11476658300000508,
+    "cpu": 0.26505,
+    "memory": 422199296,
+    "runs": 5
+   },
+   "xsv": {
+    "wall": 1.7014369999999985,
+    "fastest": 1.5325998330000061,
+    "slowest": 2.0052727500000174,
+    "cpu": 1.6705459999999999,
+    "memory": 4374528,
+    "runs": 5
+   },
+   "qsv": {
+    "wall": 1.7522016669999516,
+    "fastest": 1.682000041000009,
+    "slowest": 2.0744011669999907,
+    "cpu": 1.698857,
+    "memory": 21512192,
+    "runs": 5
+   },
+   "xan": {
+    "wall": 1.3837284169999862,
+    "fastest": 1.2586597499999925,
+    "slowest": 1.456287374999988,
+    "cpu": 1.257009,
+    "memory": 8241152,
+    "runs": 5
+   },
+   "zsv": {
+    "wall": 1.3437254589999839,
+    "fastest": 1.169611375000045,
+    "slowest": 1.5646652500000187,
+    "cpu": 1.2895459999999999,
+    "memory": 1966080,
+    "runs": 5
+   },
+   "csvtk": {
+    "wall": 4.042496541999981,
+    "fastest": 3.923189750000006,
+    "slowest": 4.5621050000000025,
+    "cpu": 7.2684180000000005,
+    "memory": 28262400,
+    "runs": 5
+   },
+   "tr": {
+    "wall": 26.039469958000012,
+    "fastest": 25.926299875000012,
+    "slowest": 26.152640041000012,
+    "cpu": 25.563958999999997,
+    "memory": 1392640,
+    "runs": 2
+   },
+   "dsv": {
+    "wall": 1.6336874999999793,
+    "fastest": 1.5858675419999884,
+    "slowest": 2.1267760000000067,
+    "cpu": 1.622815,
+    "memory": 2998272,
+    "runs": 5
+   }
+  },
+  "machine": {
+   "cpu": "Apple M1 (Virtual)",
+   "cores": 3,
+   "memory": 7516192768,
+   "system": "Darwin 24.6.0"
+  },
+  "scale": 1.0
+ },
+ {
+  "name": "Search a column",
+  "inputs": [
+   "orders"
+  ],
+  "bytes": 405732077,
+  "commands": {
+   "xsv": "search -s city ^San {0}",
+   "qsv": "search -s city ^San {0}",
+   "qsv, index": "search -s city ^San {0}",
+   "xan": "search -p -s city -r ^San {0}",
+   "csvtk": "grep -f city -r -p ^San {0}",
+   "dsv": "search -s city ^San {0}"
+  },
+  "tools": {
+   "bsv": {
+    "wall": 0.1051489580000009,
+    "fastest": 0.08931566699999394,
+    "slowest": 0.1632874170000207,
+    "cpu": 0.266951,
+    "memory": 409845760,
+    "runs": 5
+   },
+   "xsv": {
+    "wall": 0.8367885000000115,
+    "fastest": 0.7968862079999894,
+    "slowest": 0.8689137499999902,
+    "cpu": 0.8321919999999999,
+    "memory": 4259840,
+    "runs": 5
+   },
+   "qsv": {
+    "wall": 0.7836667089999878,
+    "fastest": 0.695804083999974,
+    "slowest": 0.8219106250000152,
+    "cpu": 0.769905,
+    "memory": 21610496,
+    "runs": 5
+   },
+   "qsv, index": {
+    "wall": 0.39634337500001493,
+    "fastest": 0.33094170799998324,
+    "slowest": 0.6768075000000238,
+    "cpu": 1.099407,
+    "memory": 27213824,
+    "runs": 5
+   },
+   "xan": {
+    "wall": 4.115344042000004,
+    "fastest": 2.325028500000002,
+    "slowest": 6.012536041999994,
+    "cpu": 4.513045,
+    "memory": 8355840,
+    "runs": 5
+   },
+   "csvtk": {
+    "wall": 2.8443811250000124,
+    "fastest": 2.435723958000011,
+    "slowest": 3.215498832999998,
+    "cpu": 4.755109,
+    "memory": 23003136,
+    "runs": 5
+   },
+   "dsv": {
+    "wall": 0.7900975419999838,
+    "fastest": 0.7423960000000136,
+    "slowest": 0.8952750409999908,
+    "cpu": 0.779402,
+    "memory": 3440640,
+    "runs": 5
+   }
+  },
+  "machine": {
+   "cpu": "Apple M1 (Virtual)",
+   "cores": 3,
+   "memory": 7516192768,
+   "system": "Darwin 24.6.0"
+  },
+  "scale": 1.0
+ },
+ {
+  "name": "Search everywhere",
+  "inputs": [
+   "reviews"
+  ],
+  "bytes": 545899133,
+  "commands": {
+   "xsv": "search refund {0}",
+   "qsv": "search refund {0}",
+   "qsv, index": "search refund {0}",
+   "xan": "search -p refund {0}",
+   "zsv": "select --parser fast -W --parallel -s refund {0}",
+   "dsv": "search refund {0}"
+  },
+  "tools": {
+   "bsv": {
+    "wall": 0.1684554999999932,
+    "fastest": 0.14634129199998824,
+    "slowest": 0.18162208399999713,
+    "cpu": 0.459874,
+    "memory": 549732352,
+    "runs": 5
+   },
+   "xsv": {
+    "wall": 1.2789243330000204,
+    "fastest": 1.1758777080000016,
+    "slowest": 1.4434106250000127,
+    "cpu": 1.241604,
+    "memory": 4325376,
+    "runs": 5
+   },
+   "qsv": {
+    "wall": 0.9529538330000094,
+    "fastest": 0.8117480410000155,
+    "slowest": 0.9879387920000227,
+    "cpu": 0.94772,
+    "memory": 21381120,
+    "runs": 5
+   },
+   "qsv, index": {
+    "wall": 0.490703792000005,
+    "fastest": 0.4763057920000051,
+    "slowest": 0.6523843330000147,
+    "cpu": 1.3526390000000001,
+    "memory": 31555584,
+    "runs": 5
+   },
+   "xan": {
+    "wall": 3.9925783330000115,
+    "fastest": 2.3629802080000104,
+    "slowest": 6.104272124999994,
+    "cpu": 5.56673,
+    "memory": 8486912,
+    "runs": 5
+   },
+   "zsv": {
+    "wall": 0.39153779200000827,
+    "fastest": 0.3739962500000047,
+    "slowest": 0.42459116700001687,
+    "cpu": 1.1155599999999999,
+    "memory": 6127616,
+    "runs": 5
+   },
+   "dsv": {
+    "wall": 1.0793393329999788,
+    "fastest": 1.0206481669999903,
+    "slowest": 1.112405540999987,
+    "cpu": 1.0610009999999999,
+    "memory": 3309568,
+    "runs": 5
+   }
+  },
+  "machine": {
+   "cpu": "Apple M1 (Virtual)",
+   "cores": 3,
+   "memory": 7516192768,
+   "system": "Darwin 24.6.0"
+  },
+  "scale": 1.0
+ },
+ {
+  "name": "Frequencies of one column",
+  "inputs": [
+   "orders"
+  ],
+  "bytes": 405732077,
+  "commands": {
+   "xsv": "frequency -s city {0}",
+   "xsv, index": "frequency -s city {0}",
+   "qsv": "frequency -s city {0}",
+   "qsv, index": "frequency -s city {0}",
+   "xan": "freq -p -s city {0}",
+   "csvtk": "freq -f city -nr {0}",
+   "dsv": "frequency -s city {0}",
+   "dsv, index": "frequency -s city {0}"
+  },
+  "tools": {
+   "bsv": {
+    "wall": 0.08168699999998807,
+    "fastest": 0.0745951659999946,
+    "slowest": 0.16242116600000145,
+    "cpu": 0.224904,
+    "memory": 411860992,
+    "runs": 5
+   },
+   "xsv": {
+    "wall": 1.676067875000001,
+    "fastest": 1.4700630000000103,
+    "slowest": 2.0515169580000077,
+    "cpu": 1.6421729999999999,
+    "memory": 8945664,
+    "runs": 5
+   },
+   "xsv, index": {
+    "wall": 0.6437770420000106,
+    "fastest": 0.49867000000000417,
+    "slowest": 1.2262439160000156,
+    "cpu": 1.820315,
+    "memory": 18071552,
+    "runs": 5
+   },
+   "qsv": {
+    "wall": 1.018018541999993,
+    "fastest": 0.6987864580000007,
+    "slowest": 1.1403177919999905,
+    "cpu": 0.951912,
+    "memory": 23298048,
+    "runs": 5
+   },
+   "qsv, index": {
+    "wall": 0.32054520799999864,
+    "fastest": 0.2577267090000248,
+    "slowest": 0.34342474999999695,
+    "cpu": 0.8551259999999999,
+    "memory": 25493504,
+    "runs": 5
+   },
+   "xan": {
+    "wall": 0.2400852499999928,
+    "fastest": 0.19211916599999768,
+    "slowest": 0.26851954200000705,
+    "cpu": 0.56692,
+    "memory": 9338880,
+    "runs": 5
+   },
+   "csvtk": {
+    "wall": 2.687526125000005,
+    "fastest": 2.622134625000001,
+    "slowest": 3.9786007919999804,
+    "cpu": 4.547612,
+    "memory": 31113216,
+    "runs": 5
+   },
+   "dsv": {
+    "wall": 1.819555374999993,
+    "fastest": 1.4108519160000128,
+    "slowest": 2.4588486250000017,
+    "cpu": 1.8077969999999999,
+    "memory": 7716864,
+    "runs": 5
+   },
+   "dsv, index": {
+    "wall": 0.8739962079999941,
+    "fastest": 0.45689987500000484,
+    "slowest": 0.9897474999999929,
+    "cpu": 1.7659,
+    "memory": 16875520,
+    "runs": 5
+   }
+  },
+  "machine": {
+   "cpu": "Apple M1 (Virtual)",
+   "cores": 3,
+   "memory": 7516192768,
+   "system": "Darwin 24.6.0"
+  },
+  "scale": 1.0
+ },
+ {
+  "name": "Frequencies of all columns",
+  "inputs": [
+   "orders"
+  ],
+  "bytes": 405732077,
+  "commands": {
+   "xsv": "frequency {0}",
+   "xsv, index": "frequency {0}",
+   "qsv": "frequency {0}",
+   "qsv, index": "frequency {0}",
+   "xan": "freq -p {0}",
+   "dsv": "frequency {0}",
+   "dsv, index": "frequency {0}"
+  },
+  "tools": {
+   "bsv": {
+    "wall": 1.020182417000001,
+    "fastest": 0.73320395799999,
+    "slowest": 1.720900959000005,
+    "cpu": 2.742689,
+    "memory": 1561083904,
+    "runs": 5
+   },
+   "xsv": {
+    "wall": 19.926977146000013,
+    "fastest": 18.980364959000042,
+    "slowest": 20.873589332999984,
+    "cpu": 19.292468999999997,
+    "memory": 688717824,
+    "runs": 2
+   },
+   "xsv, index": {
+    "wall": 8.759191229000038,
+    "fastest": 7.503614666999965,
+    "slowest": 9.824019082999996,
+    "cpu": 20.499964,
+    "memory": 1115013120,
+    "runs": 4
+   },
+   "qsv": {
+    "wall": 6.611064375000012,
+    "fastest": 6.124623582999959,
+    "slowest": 8.195261125000002,
+    "cpu": 6.591027,
+    "memory": 514031616,
+    "runs": 5
+   },
+   "qsv, index": {
+    "wall": 3.578389542000025,
+    "fastest": 2.877411790999986,
+    "slowest": 4.317781834000016,
+    "cpu": 7.994542,
+    "memory": 689160192,
+    "runs": 5
+   },
+   "xan": {
+    "wall": 5.559842874999958,
+    "fastest": 4.476764666000008,
+    "slowest": 5.714924125000039,
+    "cpu": 12.181675,
+    "memory": 1098629120,
+    "runs": 5
+   },
+   "dsv": {
+    "wall": 15.394523978999985,
+    "fastest": 13.449748708000016,
+    "slowest": 17.339299249999954,
+    "cpu": 15.325411,
+    "memory": 687554560,
+    "runs": 2
+   },
+   "dsv, index": {
+    "wall": 8.208951500000012,
+    "fastest": 6.581782792000013,
+    "slowest": 9.406703083000025,
+    "cpu": 19.060961999999996,
+    "memory": 1113849856,
+    "runs": 4
+   }
+  },
+  "machine": {
+   "cpu": "Apple M1 (Virtual)",
+   "cores": 3,
+   "memory": 7516192768,
+   "system": "Darwin 24.6.0"
+  },
+  "scale": 1.0
+ },
+ {
+  "name": "Statistics",
+  "inputs": [
+   "orders"
+  ],
+  "bytes": 405732077,
+  "commands": {
+   "xsv": "stats {0}",
+   "xsv, index": "stats {0}",
+   "qsv": "stats --force -c 0 {0}",
+   "qsv, index": "stats --force -c 0 {0}",
+   "xan": "stats -p {0}",
+   "dsv": "stats {0}",
+   "dsv, index": "stats {0}"
+  },
+  "tools": {
+   "bsv": {
+    "wall": 0.21644129199998474,
+    "fastest": 0.20398283299999775,
+    "slowest": 0.31399191700000983,
+    "cpu": 0.61754,
+    "memory": 420577280,
+    "runs": 5
+   },
+   "xsv": {
+    "wall": 4.452508792000003,
+    "fastest": 4.039024417000007,
+    "slowest": 5.034406125000004,
+    "cpu": 4.447741,
+    "memory": 4538368,
+    "runs": 5
+   },
+   "xsv, index": {
+    "wall": 1.9324742499999843,
+    "fastest": 1.5033816249999745,
+    "slowest": 2.1495222080000076,
+    "cpu": 4.546919,
+    "memory": 4620288,
+    "runs": 5
+   },
+   "qsv": {
+    "wall": 2.3318863750000105,
+    "fastest": 2.058982125,
+    "slowest": 2.5856556669999975,
+    "cpu": 3.289428,
+    "memory": 26198016,
+    "runs": 5
+   },
+   "qsv, index": {
+    "wall": 1.1104397909999761,
+    "fastest": 0.9431066249999844,
+    "slowest": 1.676076916999989,
+    "cpu": 3.1811480000000003,
+    "memory": 24920064,
+    "runs": 5
+   },
+   "xan": {
+    "wall": 1.5311632919999738,
+    "fastest": 1.2579206660000182,
+    "slowest": 1.6916129580000074,
+    "cpu": 4.372809999999999,
+    "memory": 8224768,
+    "runs": 5
+   },
+   "dsv": {
+    "wall": 4.0355779160000225,
+    "fastest": 3.845000042000038,
+    "slowest": 4.746191249999981,
+    "cpu": 4.0289839999999995,
+    "memory": 3424256,
+    "runs": 5
+   },
+   "dsv, index": {
+    "wall": 1.5622138749999976,
+    "fastest": 1.350823749999961,
+    "slowest": 2.058610750000014,
+    "cpu": 4.403773,
+    "memory": 3522560,
+    "runs": 5
+   }
+  },
+  "machine": {
+   "cpu": "Apple M1 (Virtual)",
+   "cores": 3,
+   "memory": 7516192768,
+   "system": "Darwin 24.6.0"
+  },
+  "scale": 1.0
+ },
+ {
+  "name": "Statistics, all of them",
+  "inputs": [
+   "orders"
+  ],
+  "bytes": 405732077,
+  "commands": {
+   "xsv": "stats --everything {0}",
+   "xsv, index": "stats --everything {0}",
+   "qsv": "stats --everything --force -c 0 {0}",
+   "qsv, index": "stats --everything --force -c 0 {0}",
+   "xan": "stats -A -p {0}",
+   "dsv": "stats --everything {0}",
+   "dsv, index": "stats --everything {0}"
+  },
+  "tools": {
+   "bsv": {
+    "wall": 1.7760795840000014,
+    "fastest": 1.4340515410000307,
+    "slowest": 2.6326075830000093,
+    "cpu": 4.853153000000001,
+    "memory": 1931100160,
+    "runs": 5
+   },
+   "xsv": {
+    "wall": 26.14428625000002,
+    "fastest": 24.053681417000007,
+    "slowest": 28.234891083000036,
+    "cpu": 49.656961499999994,
+    "memory": 2512404480,
+    "runs": 2
+   },
+   "xsv, index": {
+    "wall": 22.681301292,
+    "fastest": 20.74604291700001,
+    "slowest": 24.61655966699999,
+    "cpu": 53.0904505,
+    "memory": 2609479680,
+    "runs": 2
+   },
+   "qsv": {
+    "wall": 10.826115291999997,
+    "fastest": 7.778375583000013,
+    "slowest": 12.34692654099996,
+    "cpu": 12.450687,
+    "memory": 643186688,
+    "runs": 3
+   },
+   "qsv, index": {
+    "wall": 5.041623582999989,
+    "fastest": 4.388327042000014,
+    "slowest": 5.580442333000008,
+    "cpu": 13.088408,
+    "memory": 788578304,
+    "runs": 5
+   },
+   "xan": {
+    "wall": 9.118606145500024,
+    "fastest": 8.349918583999965,
+    "slowest": 9.70274087499996,
+    "cpu": 20.4702155,
+    "memory": 1282162688,
+    "runs": 4
+   },
+   "dsv": {
+    "wall": 23.428590646500012,
+    "fastest": 22.046880459000022,
+    "slowest": 24.810300834000003,
+    "cpu": 44.037108,
+    "memory": 2548957184,
+    "runs": 2
+   },
+   "dsv, index": {
+    "wall": 19.573544896,
+    "fastest": 19.14683875,
+    "slowest": 20.000251042000002,
+    "cpu": 47.337515999999994,
+    "memory": 2700279808,
+    "runs": 2
+   }
+  },
+  "machine": {
+   "cpu": "Apple M1 (Virtual)",
+   "cores": 3,
+   "memory": 7516192768,
+   "system": "Darwin 24.6.0"
+  },
+  "scale": 1.0
+ },
+ {
+  "name": "Sort by text",
+  "inputs": [
+   "orders"
+  ],
+  "bytes": 405732077,
+  "commands": {
+   "xsv": "sort -s city,name {0}",
+   "qsv": "sort -s city,name {0}",
+   "xan": "sort -p -s city,name {0}",
+   "csvtk": "sort -k city -k name {0}",
+   "dsv": "sort -s city,name {0}"
+  },
+  "tools": {
+   "bsv": {
+    "wall": 0.7071421669999722,
+    "fastest": 0.5776199999999676,
+    "slowest": 0.757086916999981,
+    "cpu": 1.912122,
+    "memory": 944799744,
+    "runs": 5
+   },
+   "xsv": {
+    "wall": 24.66704697900002,
+    "fastest": 22.54125233299999,
+    "slowest": 26.79284162500005,
+    "cpu": 23.326320000000003,
+    "memory": 1989935104,
+    "runs": 2
+   },
+   "qsv": {
+    "wall": 8.238159228999962,
+    "fastest": 7.207298541,
+    "slowest": 11.251567083999987,
+    "cpu": 13.5822155,
+    "memory": 1387593728,
+    "runs": 4
+   },
+   "xan": {
+    "wall": 12.338040124999964,
+    "fastest": 10.80067408399998,
+    "slowest": 13.039448959000026,
+    "cpu": 22.454973,
+    "memory": 1702969344,
+    "runs": 3
+   },
+   "csvtk": {
+    "wall": 12.770673208000005,
+    "fastest": 11.98956154199999,
+    "slowest": 13.399278625000022,
+    "cpu": 19.553892,
+    "memory": 1595523072,
+    "runs": 3
+   },
+   "dsv": {
+    "wall": 15.242648354500005,
+    "fastest": 13.911496666999994,
+    "slowest": 16.573800042000016,
+    "cpu": 14.926705499999999,
+    "memory": 1348780032,
+    "runs": 2
+   }
+  },
+  "machine": {
+   "cpu": "Apple M1 (Virtual)",
+   "cores": 3,
+   "memory": 7516192768,
+   "system": "Darwin 24.6.0"
+  },
+  "scale": 1.0
+ },
+ {
+  "name": "Sort by number",
+  "inputs": [
+   "orders"
+  ],
+  "bytes": 405732077,
+  "commands": {
+   "xsv": "sort -N -R -s amount {0}",
+   "qsv": "sort -N -R -s amount {0}",
+   "xan": "sort -p -N -R -s amount {0}",
+   "csvtk": "sort -k amount:nr {0}",
+   "dsv": "sort -N -R -s amount {0}"
+  },
+  "tools": {
+   "bsv": {
+    "wall": 0.614248707999991,
+    "fastest": 0.4786874579999676,
+    "slowest": 0.6780582079999249,
+    "cpu": 1.6193099999999998,
+    "memory": 882294784,
+    "runs": 5
+   },
+   "xsv": {
+    "wall": 53.34151362499995,
+    "fastest": 53.34151362499995,
+    "slowest": 53.34151362499995,
+    "cpu": 52.167519999999996,
+    "memory": 1990000640,
+    "runs": 1
+   },
+   "qsv": {
+    "wall": 14.726228167000045,
+    "fastest": 12.854101125000057,
+    "slowest": 16.002266082999995,
+    "cpu": 28.700942,
+    "memory": 1387233280,
+    "runs": 3
+   },
+   "xan": {
+    "wall": 14.579418124999961,
+    "fastest": 12.254048000000012,
+    "slowest": 15.15278841700001,
+    "cpu": 27.325208,
+    "memory": 1703231488,
+    "runs": 3
+   },
+   "csvtk": {
+    "wall": 16.231676478999987,
+    "fastest": 15.02330670799995,
+    "slowest": 17.440046250000023,
+    "cpu": 31.396879499999997,
+    "memory": 1645740032,
+    "runs": 2
+   },
+   "dsv": {
+    "wall": 30.601726333499983,
+    "fastest": 24.125695624999935,
+    "slowest": 37.07775704200003,
+    "cpu": 30.267955500000003,
+    "memory": 1348911104,
+    "runs": 2
+   }
+  },
+  "machine": {
+   "cpu": "Apple M1 (Virtual)",
+   "cores": 3,
+   "memory": 7516192768,
+   "system": "Darwin 24.6.0"
+  },
+  "scale": 1.0
+ },
+ {
+  "name": "Join with a small table",
+  "inputs": [
+   "orders",
+   "customers"
+  ],
+  "bytes": 431536465,
+  "commands": {
+   "xsv": "join customer {0} id {1}",
+   "qsv": "join customer {0} id {1}",
+   "qsv joinp": "joinp customer {0} id {1}",
+   "xan": "join id {1} customer {0}",
+   "csvtk": "join -f customer;id {0} {1}",
+   "dsv": "join customer {0} id {1}"
+  },
+  "tools": {
+   "bsv": {
+    "wall": 0.27713120800001434,
+    "fastest": 0.18215854100003526,
+    "slowest": 1.0059285830000135,
+    "cpu": 0.778153,
+    "memory": 484868096,
+    "runs": 5
+   },
+   "xsv": {
+    "wall": 13.80455004199996,
+    "fastest": 13.704334207999977,
+    "slowest": 15.663457499999993,
+    "cpu": 13.706417,
+    "memory": 117194752,
+    "runs": 3
+   },
+   "qsv": {
+    "wall": 45.20936695900002,
+    "fastest": 45.20936695900002,
+    "slowest": 45.20936695900002,
+    "cpu": 44.183249,
+    "memory": 104775680,
+    "runs": 1
+   },
+   "qsv joinp": {
+    "wall": 2.6526351250000175,
+    "fastest": 2.267573416999994,
+    "slowest": 3.2648011660000407,
+    "cpu": 6.656396,
+    "memory": 1160822784,
+    "runs": 5
+   },
+   "xan": {
+    "wall": 5.21110758399999,
+    "fastest": 4.4477339999999685,
+    "slowest": 6.061302207999972,
+    "cpu": 5.041191,
+    "memory": 214433792,
+    "runs": 5
+   },
+   "csvtk": {
+    "wall": 16.05984110450001,
+    "fastest": 14.604072167000027,
+    "slowest": 17.51561004199999,
+    "cpu": 20.293885500000002,
+    "memory": 3892805632,
+    "runs": 2
+   },
+   "dsv": {
+    "wall": 17.409629875000007,
+    "fastest": 14.13140254199999,
+    "slowest": 20.687857208000025,
+    "cpu": 16.8640725,
+    "memory": 112328704,
+    "runs": 2
+   }
+  },
+  "machine": {
+   "cpu": "Apple M1 (Virtual)",
+   "cores": 3,
+   "memory": 7516192768,
+   "system": "Darwin 24.6.0"
+  },
+  "scale": 1.0
+ },
+ {
+  "name": "Join two large tables",
+  "inputs": [
+   "orders",
+   "payments"
+  ],
+  "bytes": 539629257,
+  "commands": {
+   "xsv": "join id {0} order {1}",
+   "qsv": "join id {0} order {1}",
+   "qsv joinp": "joinp id {0} order {1}",
+   "xan": "join id {0} order {1}",
+   "csvtk": "join -f id;order {0} {1}",
+   "dsv": "join id {0} order {1}"
+  },
+  "tools": {
+   "bsv": {
+    "wall": 0.5631192089999786,
+    "fastest": 0.4206146249999847,
+    "slowest": 0.6405025840000462,
+    "cpu": 1.5819349999999999,
+    "memory": 881836032,
+    "runs": 5
+   },
+   "xsv": {
+    "wall": 27.538363916500032,
+    "fastest": 23.302707499999997,
+    "slowest": 31.774020333000067,
+    "cpu": 27.36862,
+    "memory": 1352138752,
+    "runs": 2
+   },
+   "qsv": {
+    "wall": 87.5416445830001,
+    "fastest": 87.5416445830001,
+    "slowest": 87.5416445830001,
+    "cpu": 84.992849,
+    "memory": 1172193280,
+    "runs": 1
+   },
+   "qsv joinp": {
+    "wall": 2.71710895800004,
+    "fastest": 2.036767542000007,
+    "slowest": 3.9918439159999934,
+    "cpu": 6.924025,
+    "memory": 1427619840,
+    "runs": 5
+   },
+   "xan": {
+    "wall": 15.276419999999916,
+    "fastest": 11.450551374999918,
+    "slowest": 19.102288624999915,
+    "cpu": 15.1401495,
+    "memory": 2612985856,
+    "runs": 2
+   },
+   "csvtk": {
+    "wall": 35.05029829099999,
+    "fastest": 35.05029829099999,
+    "slowest": 35.05029829099999,
+    "cpu": 46.956477,
+    "memory": 4132143104,
+    "runs": 1
+   },
+   "dsv": {
+    "wall": 22.884180395999977,
+    "fastest": 21.26457854199998,
+    "slowest": 24.503782249999972,
+    "cpu": 22.621612,
+    "memory": 1305083904,
+    "runs": 2
+   }
+  },
+  "machine": {
+   "cpu": "Apple M1 (Virtual)",
+   "cores": 3,
+   "memory": 7516192768,
+   "system": "Darwin 24.6.0"
+  },
+  "scale": 1.0
+ },
+ {
+  "name": "Slice from the middle",
+  "inputs": [
+   "orders"
+  ],
+  "bytes": 405732077,
+  "commands": {
+   "xsv": "slice -s {half} -l 100000 {0}",
+   "qsv": "slice -s {half} -l 100000 {0}",
+   "xan": "slice -s {half} -l 100000 {0}",
+   "dsv": "slice -s {half} -l 100000 {0}"
+  },
+  "tools": {
+   "bsv": {
+    "wall": 0.03578599999997323,
+    "fastest": 0.03067216700003428,
+    "slowest": 0.04087116599998808,
+    "cpu": 0.077432,
+    "memory": 223510528,
+    "runs": 5
+   },
+   "xsv": {
+    "wall": 0.6235003749999919,
+    "fastest": 0.5500237919999904,
+    "slowest": 0.6827234589999875,
+    "cpu": 0.62154,
+    "memory": 4030464,
+    "runs": 5
+   },
+   "qsv": {
+    "wall": 1.0237150829999564,
+    "fastest": 0.9448307910000153,
+    "slowest": 1.1059325840000156,
+    "cpu": 1.020394,
+    "memory": 21544960,
+    "runs": 5
+   },
+   "xan": {
+    "wall": 0.23669474999996964,
+    "fastest": 0.22164012500002173,
+    "slowest": 0.2542007080000417,
+    "cpu": 0.23523399999999997,
+    "memory": 7798784,
+    "runs": 5
+   },
+   "dsv": {
+    "wall": 0.5976693750000095,
+    "fastest": 0.5425941249999937,
+    "slowest": 0.717531833999999,
+    "cpu": 0.594633,
+    "memory": 3096576,
+    "runs": 5
+   }
+  },
+  "machine": {
+   "cpu": "Apple M1 (Virtual)",
+   "cores": 3,
+   "memory": 7516192768,
+   "system": "Darwin 24.6.0"
+  },
+  "scale": 1.0
+ },
+ {
+  "name": "Align in a table",
+  "inputs": [
+   "customers"
+  ],
+  "bytes": 25804388,
+  "commands": {
+   "xsv": "table {0}",
+   "qsv": "table {0}",
+   "csvtk": "pretty {0}",
+   "dsv": "table {0}"
+  },
+  "tools": {
+   "bsv": {
+    "wall": 0.045809749999989435,
+    "fastest": 0.040235583000026054,
+    "slowest": 0.06289679200006049,
+    "cpu": 0.10382999999999999,
+    "memory": 66732032,
+    "runs": 5
+   },
+   "xsv": {
+    "wall": 0.6651524579999659,
+    "fastest": 0.6250392079999756,
+    "slowest": 0.8467564169999378,
+    "cpu": 0.661967,
+    "memory": 4751360,
+    "runs": 5
+   },
+   "qsv": {
+    "wall": 0.48989433399992777,
+    "fastest": 0.47416824999993423,
+    "slowest": 0.596244375000083,
+    "cpu": 0.48662399999999995,
+    "memory": 167624704,
+    "runs": 5
+   },
+   "csvtk": {
+    "wall": 0.9309860839999828,
+    "fastest": 0.8029744159999836,
+    "slowest": 0.940166999999974,
+    "cpu": 1.4455369999999998,
+    "memory": 23265280,
+    "runs": 5
+   },
+   "dsv": {
+    "wall": 0.7393248340000582,
+    "fastest": 0.6984656250000398,
+    "slowest": 0.8495089580000013,
+    "cpu": 0.7355769999999999,
+    "memory": 163561472,
+    "runs": 5
+   }
+  },
+  "machine": {
+   "cpu": "Apple M1 (Virtual)",
+   "cores": 3,
+   "memory": 7516192768,
+   "system": "Darwin 24.6.0"
+  },
+  "scale": 1.0
+ }
+]

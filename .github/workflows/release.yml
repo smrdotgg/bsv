@@ -50,7 +50,7 @@ jobs:
           newest=$(objdump -T bsv | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1); echo "$newest"
           [ "$(printf '%s\n' "$newest" GLIBC_2.34 | sort -V | tail -1)" = GLIBC_2.34 ]
           docker run --rm -v "$PWD:/b" rockylinux:9 sh -c 'ldd --version | head -1; printf "a,b\n1,2\n" | /b/bsv sort'
-      - run: tar -czf "bsv-${{ matrix.name }}.tar.gz" bsv LICENSE
+      - run: tar -czf "bsv-${{ matrix.name }}.tar.gz" bsv LICENSE NOTICE
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: bsv-${{ matrix.name }}

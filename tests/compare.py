@@ -245,6 +245,9 @@ def split(r):
 
 def partition(r):
     t, c, d = table(r)
+    if sys.platform == "darwin":
+        # There, files whose names only differ in case are the same one.
+        t = t.lower()
     a = ["-p", str(r.randint(0, 3))] if r.random() < 0.3 else []
     if r.random() < 0.2:
         a += ["--filename", r.choice(["{}", "x{}y", "/x", "{}{}", "n/{}", "n{}/z"])]

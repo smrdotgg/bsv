@@ -134,8 +134,12 @@ pub fn block(d: Dialect, v: simd<u8, 64>, mut c: Carry) -> Ends {
 }
 
 @inline @overflow(wrap)
-fn quoted_block(d: Dialect, v: simd<u8, 64>, delim_in: u64, newline_in: u64, quotes: u64, mut c: Carry) -> Ends {
-    if quotes == 0 && c.inside != 0 { return Ends { seps: 0, rows: 0, quotes: 0 } }
+fn quoted_block(d: Dialect, v: simd<u8, 64>, delim: u64, newline: u64, quotes: u64, mut c: Carry) -> Ends { paired(delim, newline, quotes, mut c) ?? odd_block(d, v, mut c) }
+
+/// What ends in a block with quotes, or inside some. None if a quote isn't where it should be.
+@inline @overflow(wrap)
+fn paired(delim_in: u64, newline_in: u64, quotes: u64, mut c: Carry) -> Option<Ends> {
+    if quotes == 0 && c.inside != 0 { return .Some(Ends { seps: 0, rows: 0, quotes: 0 }) }
     let inside = prefix_xor(quotes) ^ c.inside
     let delim = delim_in & ~inside
     let newline = newline_in & ~inside
@@ -146,13 +150,13 @@ fn quoted_block(d: Dialect, v: simd<u8, 64>, delim_in: u64, newline_in: u64, quo
     let after_close = (closes << 1) | c.closed
     // Quotes come in pairs only if they open right after a separator or a closing one, and if what
     // follows a closing one is a separator or a quote.
-    if ((opens & ~(after_sep | after_close)) | (after_close & ~(any | opens))) != 0 { return odd_block(d, v, mut c) }
+    if ((opens & ~(after_sep | after_close)) | (after_close & ~(any | opens))) != 0 { return .None }
     let rows = newline & ~((newline << 1) | c.newline)
     c.inside = (inside.to_i64() >> 63).to_u64()
     c.sep = any >> 63
     c.newline = newline >> 63
     c.closed = closes >> 63
-    Ends { seps: delim | rows, rows, quotes }
+    .Some(Ends { seps: delim | rows, rows, quotes })
 }
 
 /// The same byte by byte, for any dialect and any quotes.
@@ -357,7 +361,7 @@ pub fn Index.fill(mut x: Index, d: Dialect, data: [u8], from: u64, to: u64, last
 
 /// Counts records from `from` on, the start of one, without writing down where anything is. Stops
 /// before `to`. Gives how many there are and where the next one starts. If any of them doesn't have
-/// `fields` fields, that is 0 and `from`.
+/// `fields` fields, or quotes that aren't where they should be, that is 0 and `from`.
 @overflow(wrap)
 pub fn count(d: Dialect, data: [u8], from: u64, to: u64, fields: u64) -> (u64, u64) {
     if !d.is_plain() { return (0, from) }
@@ -369,22 +373,31 @@ pub fn count(d: Dialect, data: [u8], from: u64, to: u64, fields: u64) -> (u64, u
     let k: u64 = 0
     let wrong: u64 = 0
     while at + 64 <= to {
-        let e = block(d, std.simd.u8x64.load(data, at), mut c)
-        let seps = e.seps
-        let left = e.rows
+        let v = std.simd.u8x64.load(data, at)
+        let delim = (v == d.delim).bitmask()
+        let newline = ((v == '\n') | (v == '\r')).bitmask()
+        let quotes = if d.quoting { (v == d.quote).bitmask() } else { 0 }
+        let left = newline & ~((newline << 1) | c.newline)
+        let seps = delim | left
+        if (quotes | c.inside | c.closed) != 0 {
+            let .Some(e) = paired(delim, newline, quotes, mut c) else { return (0, from) }
+            seps = e.seps
+            left = e.rows
+        } else {
+            c.sep = (delim | newline) >> 63
+            c.newline = newline >> 63
+        }
         if left != 0 { end = at + 64 - left.leading_zeros() }
         rows += left.popcount()
-        // There are seldom more than two ends in a block, and guessing how many costs more than
+        // There is seldom more than one end in a block, and guessing whether there is costs more than
         // going on for nothing.
-        for _ in 0..2 {
-            let any = if left != 0 { ALL } else { 0 }
-            let upto = left ^ (left - 1)
-            k += (seps & upto).popcount()
-            wrong |= (k ^ fields) & any
-            k &= ~any
-            seps &= ~upto
-            left &= left - 1
-        }
+        let any = if left != 0 { ALL } else { 0 }
+        let upto = left ^ (left - 1)
+        k += (seps & upto).popcount()
+        wrong |= (k ^ fields) & any
+        k &= ~any
+        seps &= ~upto
+        left &= left - 1
         while left != 0 {
             let upto = left ^ (left - 1)
             wrong |= (seps & upto).popcount() ^ fields

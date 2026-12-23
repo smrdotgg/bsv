@@ -2,7 +2,8 @@
 ///
 /// A worker counts in a table that fits in its cache. When that is full, everything in it is dealt
 /// out to a few hundred parts by hash, and it starts over. In the end each part has all there is
-/// about its values, so the parts can be added up at the same time.
+/// about its values, so the parts can be added up at the same time. Values that hardly ever come up
+/// again go straight to their part.
 namespace bsv.tally
 
 /// A value of up to 16 bytes and its count, or none if the count is 0. Of a longer value `a` is the
@@ -20,6 +21,8 @@ pub struct Tally {
     priv used: u64
     priv long: std.bytes.Bytes
     priv parts: Vec<Values>
+    /// How many of the next values skip the table.
+    priv direct: u64
 }
 
 /// Values and their counts.
@@ -29,8 +32,10 @@ const FIRST: u64 = 8
 /// A table never has more slots than this many bits can tell apart.
 const LAST: u64 = 15
 const PARTS: u64 = 256
+/// After this many values that skipped the table it gets another try.
+const DIRECT: u64 = 1 << 18
 
-pub fn Tally.new() -> Tally { Tally { slots: std.buf.filled<Item>(1 << FIRST, EMPTY), bits: FIRST, used: 0, long: std.bytes.Bytes.new(), parts: [] } }
+pub fn Tally.new() -> Tally { Tally { slots: std.buf.filled<Item>(1 << FIRST, EMPTY), bits: FIRST, used: 0, long: std.bytes.Bytes.new(), parts: [], direct: 0 } }
 
 pub fn Values.new() -> Values { Values { items: [], long: std.bytes.Bytes.new() } }
 
@@ -52,8 +57,14 @@ pub fn Tally.add(mut t: Tally, d: [u8], from: u64, len: u64) {
     if len > 16 { return t.add_long(d[from..from + len]) }
     let (a, b) = bsv.keys.words(d, from, len)
     let n = len.to_u32()
+    let h = hash(a, b, len)
+    if t.direct != 0 {
+        t.direct -= 1
+        t.parts[h >> 56].items.push(Item { a, b, count: 1, len: n })
+        return
+    }
     let mask = (1u64 << t.bits) - 1
-    let i = hash(a, b, len) >> (64 - t.bits)
+    let i = h >> (64 - t.bits)
     loop {
         let s = t.slots[i]
         if s.a == a && s.b == b && s.len == n && s.count != 0 {
@@ -69,8 +80,16 @@ pub fn Tally.add(mut t: Tally, d: [u8], from: u64, len: u64) {
 priv fn Tally.add_long(mut t: Tally, key: [u8]) {
     let a = std.hash.wyhash(key, 0)
     let n = key.len().to_u32()
+    let h = hash(a, 0, key.len())
+    if t.direct != 0 {
+        t.direct -= 1
+        let v = Item { a, b: t.parts[h >> 56].long.len(), count: 1, len: n }
+        t.parts[h >> 56].long.push_bytes(key)
+        t.parts[h >> 56].items.push(v)
+        return
+    }
     let mask = (1u64 << t.bits) - 1
-    let i = hash(a, 0, key.len()) >> (64 - t.bits)
+    let i = h >> (64 - t.bits)
     loop {
         let s = t.slots[i]
         if s.count == 0 {
@@ -114,10 +133,13 @@ priv fn Tally.grow(mut t: Tally) {
 /// Deals all values out to the parts. They come by in the order of the parts.
 priv fn Tally.deal(mut t: Tally) {
     if t.parts.is_empty() { t.parts = Vec.from_fn(PARTS) { _ => Values.new() } }
+    let all: u64 = 0
     for k in 0..1 << t.bits {
         let e = t.slots[k]
         if e.count != 0 { t.parts[e.hash() >> 56].take(e, t.long) }
+        all += e.count
     }
+    if all < t.used * 2 { t.direct = DIRECT }
     t.slots.fill(EMPTY)
     t.used = 0
     t.long.clear()

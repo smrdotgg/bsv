@@ -5,7 +5,7 @@
 
 Standard output, standard error, the exit code and any files written have to be the same.
 """
-import argparse, collections, csv, io, os, random, shutil, subprocess, sys, tempfile, threading, time
+import argparse, collections, csv, io, os, random, re, shutil, subprocess, sys, tempfile, threading, time
 
 WORDS = [b"a", b"b", b"ab", b"abc", b"foo", b"bar", b"baz", b"New York", b" x", b"x ", b"\xc3\xa9t\xc3\xa9", b"\xe2\x82\xac", b"\xff\xfe", b"A", b"Foo", b"-", b"0", b"1", b"2", b"10", b"-5", b"3.14", b"1e3", b"+7", b"007", b"1.50", b"NaN", b"inf", b"", b"", b"9223372036854775807", b"9223372036854775808", b"0.1", b"-0", b"-0.0", b".5", b"5.", b"1_0", b" 1", b"'", b"\xc2\xa0y", b"\t", b"x\ty"]
 
@@ -319,6 +319,12 @@ def tame(args, result, opts, env):
     return result
 
 
+def case_clash(text):
+    """Whether two words are the same but for their case."""
+    words = set(re.findall(rb"[^\W_]+", text))
+    return len(words) != len({w.lower() for w in words})
+
+
 def one(seed, opts, tmp):
     r = random.Random(seed)
     args, files = lines_for_errors(r, opts.only) if r.random() < 0.05 else MAKERS[r.choice(opts.only)](r)
@@ -360,6 +366,10 @@ def one(seed, opts, tmp):
             results.append(("timeout", b"", b"", {}))
         env_used = e
     a, b = results
+    if sys.platform == "darwin" and args[0] == "partition":
+        # Values that only differ in case would share a file.
+        if case_clash(stdin or files.get("in.csv", b"")):
+            return None
     if a[0] == 101 or a[0] == "timeout" or b"panicked" in a[2]:
         return None
     one, other = tame(args, a, opts, env), tame(args, b, opts, env)
@@ -444,4 +454,5 @@ def main():
     sys.exit(1 if bad or broken else 0)
 
 
-main()
+if __name__ == "__main__":
+    main()

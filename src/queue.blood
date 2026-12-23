@@ -1,0 +1,96 @@
+/// Making output in pieces with several workers, and writing the pieces in order.
+namespace bsv.queue
+
+/// What to make.
+pub trait Maker<S> {
+    /// What a worker needs for itself.
+    fn begin(j: Self) -> S from {}
+    /// Appends piece `i` of the output.
+    fn make(j: Self, i: u64, mut s: S, mut out: std.bytes.Bytes)
+}
+
+/// Finished pieces that wait for their turn.
+priv struct Turn { ready: Vec<Option<std.bytes.Bytes>>, next: u64, busy: bool, spare: Vec<std.bytes.Bytes> }
+
+priv linear struct Crew {
+    turn: std.sync.Mutex<Turn>
+    fault: std.sync.Mutex<Option<bsv.fault.Fault>>
+    claim: std.sync.Atomic<u64>
+    stop: std.sync.Atomic<bool>
+    /// A permit is taken before a piece is, so the earliest piece always has one.
+    permits: std.sync.Semaphore
+    slots: u64
+}
+
+/// Makes `n` pieces and writes them to `out`.
+pub fn produce<S, J: Maker<S> + std.Shareable>(n: u64, workers: u64, out: i32, j: J) needs { std.tasks.Tasks, std.os.Libc } fails { bsv.fault.Fault } {
+    if workers == 1 || n < 2 {
+        let s = j.begin()
+        let b = std.bytes.Bytes.new()
+        for i in 0..n {
+            j.make(i, mut s, mut b)
+            bsv.run.write(out, b.view_of())?
+            b.clear()
+        }
+        return
+    }
+    let slots = workers * 4
+    let crew = Crew {
+        turn: std.sync.Mutex.new(Turn { ready: Vec.from_fn(slots) { _ => .None }, next: 0, busy: false, spare: [] })
+        fault: std.sync.Mutex.new(Option<bsv.fault.Fault>.None)
+        claim: std.sync.Atomic.new(0u64)
+        stop: std.sync.Atomic.new(false)
+        permits: std.sync.Semaphore.new(slots)
+        slots
+    }
+    let _ = std.tasks.run_workers(std.num.min(workers, n)) { _ =>
+        let s = j.begin()
+        labor(n, out, crew, j, mut s)
+        0u64
+    }
+    let Crew { turn, fault, claim: _, stop: _, permits: _, slots: _ } = move crew
+    let _ = turn.into_inner()
+    let why = fault.into_inner()
+    if why.take() is .Some(f) { return fail f }
+}
+
+priv fn labor<S, J: Maker<S> + std.Shareable>(n: u64, out: i32, c: Crew, j: J, mut s: S) needs { std.os.Libc } {
+    loop {
+        c.permits.acquire(1)
+        if c.stop.load(.Relaxed) { return }
+        let i = c.claim.fetch_add(1, .Relaxed)
+        if i >= n {
+            c.permits.release(1)
+            return
+        }
+        let b = c.turn.with { mut q => q.spare.pop() ?? std.bytes.Bytes.new() }
+        j.make(i, mut s, mut b)
+        let done: Option<std.bytes.Bytes> = .Some(b)
+        let mine = c.turn.with { mut q =>
+            q.ready[i % c.slots] = done.take()
+            let mine = !q.busy && q.next == i
+            if mine { q.busy = true }
+            mine
+        }
+        while mine {
+            let some = c.turn.with { mut q => q.ready[q.next % c.slots].take() }
+            let .Some(piece) = some else { break }
+            if try { bsv.run.write(out, piece.view_of())? } is .Err(e) {
+                let why: Option<bsv.fault.Fault> = .Some(e.clone())
+                c.fault.with { mut q => q = why.take() }
+                c.stop.store(true, .Relaxed)
+                c.permits.release(1 << 20)
+                return
+            }
+            piece.clear()
+            let used: Option<std.bytes.Bytes> = .Some(piece)
+            mine = c.turn.with { mut q =>
+                if used.take() is .Some(u) { q.spare.push(u) }
+                q.next += 1
+                q.busy = q.ready[q.next % c.slots].is_some()
+                q.busy
+            }
+            c.permits.release(1)
+        }
+    }
+}

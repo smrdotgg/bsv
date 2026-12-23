@@ -78,7 +78,8 @@ pub fn run(a: bsv.args.Args) needs { std.os.Libc, std.tasks.Tasks, std.sys.Env }
         let n = m.count(bare)
         if start >= n { return fail bsv.fault.bad("invalid record index $start (there are $n records)") }
         let i = start + if bare { 0 } else { 1 }
-        p.from = m.at(i)?
+        // A byte order mark is no part of the first record.
+        p.from = std.num.max(m.at(i)?, t.start)
         // An index knows nothing about lines.
         t.start = p.from
         p.before = i

@@ -18,6 +18,8 @@ pub struct Chunk {
     pub base: u64
     /// Whether no other chunk comes before.
     pub first: bool
+    /// Whether the text is there until the end, so that output can be a part of it.
+    pub stays: bool = false
 }
 
 /// A record with the wrong number of fields.
@@ -74,6 +76,9 @@ pub trait Job<S> {
 /// What a worker makes of a chunk. Most commands only need `out`.
 pub struct Part {
     pub out: std.bytes.Bytes
+    /// Text of the input to write as it is, instead of `out`. Only for a file in memory.
+    pub from: u64
+    pub to: u64
     pub words: Vec<u64>
     pub count: u64
     /// What each column has, for `stats`.
@@ -94,14 +99,22 @@ pub struct Piece {
     pub dirs: bool
 }
 
-pub fn Part.new() -> Part { Part { out: std.bytes.Bytes.new(), words: [], count: 0, lanes: [], pieces: [] } }
+pub fn Part.new() -> Part { Part { out: std.bytes.Bytes.new(), from: 0, to: 0, words: [], count: 0, lanes: [], pieces: [] } }
 
 pub fn Part.clear(mut p: Part) {
     p.out.clear()
+    p.from = 0
+    p.to = 0
     p.words.clear()
     p.count = 0
     p.pieces.clear()
     for i in 0..p.lanes.len() { p.lanes[i].clear() }
+}
+
+/// Copies what was going to be written straight from the input, for something to come after it.
+pub fn Part.settle(mut p: Part, data: [u8]) {
+    if p.to > p.from { p.out.push_bytes(data[p.from..p.to]) }
+    p.to = p.from
 }
 
 /// Writes the pieces.
@@ -295,6 +308,7 @@ priv fn labor<S, J: Job<S> + std.Shareable>(t: bsv.text.Text, p: Plan, c: Crew, 
                 return
             }
             chunk.first = i == 0
+            chunk.stays = true
             // On its own, a worker knows where the chunk before ended.
             chunk.from = if i < known.len() { known[i] } else if p.workers == 1 || i == 0 { c.turn.with { mut q => q.start } } else { bsv.scan.guess(t.d, t.data(), from) }
             chunk.to = std.num.min(from + p.chunk, len)
@@ -347,6 +361,7 @@ priv fn settle<S, J: Job<S> + std.Shareable>(t: bsv.text.Text, p: Plan, c: Crew,
         }
         let fault: Option<bsv.fault.Fault> = .None
         if p.out >= 0 && !f.part.out.is_empty() && try { std.os.write_raw_all(p.out, f.part.out.view_of())? } is .Err(e) { fault = .Some(bsv.fault.os(e)) }
+        if p.out >= 0 && f.part.to > f.part.from && try { std.os.write_raw_all(p.out, t.data()[f.part.from..f.part.to])? } is .Err(e) { fault = .Some(bsv.fault.os(e)) }
         if fault.is_none() {
             j.keep(mut f.part)
             if try { f.part.deliver()? } is .Err(e) { fault = .Some(e) }

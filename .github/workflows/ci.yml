@@ -17,6 +17,10 @@ concurrency:
   group: ci-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
+env:
+  # The last Rust that makes xsv act like the program it released.
+  RUSTUP_TOOLCHAIN: 1.52.1
+
 jobs:
   build:
     name: build ${{ matrix.name }}
@@ -64,10 +68,8 @@ jobs:
           name: bsv-${{ matrix.name }}
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
-          path: |
-            build/xsv
-            ~/.cargo/registry
-          key: xsv-${{ matrix.name }}-${{ hashFiles('tests/xsv.sh') }}
+          path: build/xsv
+          key: xsv-${{ matrix.name }}-1.52.1-${{ hashFiles('tests/xsv.sh') }}
       - run: chmod +x bsv && tests/xsv.sh build/xsv
       - name: xsv's own tests
         run: tests/xsv.sh build/xsv bsv

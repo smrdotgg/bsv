@@ -27,6 +27,10 @@ fn fast(d: bsv.scan.Dialect, data: [u8], window: u64) -> (Vec<u64>, Vec<u64>) {
         let row: u64 = 1
         for i in 0..x.len {
             let e = x.base + x.ends[i].to_u64()
+            if d.quoting && !x.odd {
+                let from = if i == 0 { x.base } else { bsv.scan.skip_newlines(data, x.base + x.ends[i - 1].to_u64() + 1) }
+                assert e < from || is_whole(data[from..e])
+            }
             ends.push(e)
             if d.ends_record(data, e) {
                 if row < x.rows { starts.push(bsv.scan.skip_newlines(data, e + 1)) }
@@ -36,6 +40,21 @@ fn fast(d: bsv.scan.Dialect, data: [u8], window: u64) -> (Vec<u64>, Vec<u64>) {
         at = x.next
     }
     (ends, starts)
+}
+
+/// Whether a field has no quotes, or one at each end and pairs in between.
+fn is_whole(f: [u8]) -> bool {
+    if f.is_empty() || f[0] != '"' { return std.bytes.find_byte(f, 0, f.len(), '"') == f.len() }
+    if f.len() < 2 || f[f.len() - 1] != '"' { return false }
+    let i: u64 = 1
+    while i < f.len() - 1 {
+        if f[i] == '"' {
+            if i + 1 >= f.len() - 1 || f[i + 1] != '"' { return false }
+            i += 1
+        }
+        i += 1
+    }
+    true
 }
 
 /// Text made of the characters that matter.

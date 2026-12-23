@@ -4,30 +4,55 @@ namespace bsv.rewrite
 struct Rewrite {
     c: bsv.rows.Recode
     fields: u64
-    /// The columns to write, or none for all.
-    columns: Option<Vec<u64>>
+    /// The columns to write, as the first and last of each stretch, or none for all.
+    columns: Option<Vec<(u64, u64)>>
+}
+
+/// Puts columns that follow each other together.
+priv fn stretches(columns: Vec<u64>) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for k in columns {
+        let n = out.len()
+        if n > 0 && out[n - 1].1 + 1 == k { out[n - 1] = (out[n - 1].0, k) } else { out.push((k, k)) }
+    }
+    out
 }
 
 impl bsv.flow.Job<bsv.scan.Index> for Rewrite {
     fn state(j: Rewrite) -> bsv.scan.Index { bsv.scan.Index.new() }
     fn work(j: Rewrite, mut s: bsv.scan.Index, data: [u8], c: bsv.flow.Chunk, mut p: bsv.flow.Part) -> bsv.flow.Done {
         bsv.flow.windows(j.c.d, j.fields, data, c, mut s) { x =>
-            bsv.rows.each(j.c.d, data, x, j.fields) { r =>
-                if j.columns is .Some(columns) { j.push_some(data, x, r, columns, mut p.out) } else { j.c.push_row(data, x, r, mut p.out) }
+            if j.columns is .Some(columns) {
+                bsv.rows.each(j.c.d, data, x, j.fields) { r => j.push_some(data, x, r, columns, mut p.out) }
+            } else if c.stays && p.out.is_empty() && (p.to == p.from || p.to == x.base) && j.c.keeps(data, x) {
+                // Straight from the input.
+                if p.to == p.from { p.from = x.base }
+                p.to = x.next
+            } else {
+                p.settle(data)
+                j.c.push_all(data, x, j.fields, mut p.out)
             }
         }
     }
     fn keep(j: Rewrite, mut p: bsv.flow.Part) {}
 }
 
-priv fn Rewrite.push_some(j: Rewrite, data: [u8], x: bsv.scan.Index, r: bsv.rows.Row, columns: Vec<u64>, mut out: std.bytes.Bytes) {
+@inline
+priv fn Rewrite.push_some(j: Rewrite, data: [u8], x: bsv.scan.Index, r: bsv.rows.Row, columns: Vec<(u64, u64)>, mut out: std.bytes.Bytes) {
     let from = out.len()
     let first = true
-    for k in columns {
+    for (k, last) in columns {
         if !first { out.push_byte(j.c.s.delim) }
         first = false
         let (a, b) = r.span(x, k)
-        j.c.push(data[a..b], !x.quotes, mut out)
+        if k == last { j.c.push(x, data[a..b], mut out) } else if j.c.same && !x.quotes { out.push_bytes(data[a..r.span(x, last).1]) } else {
+            j.c.push(x, data[a..b], mut out)
+            for m in k + 1..last + 1 {
+                out.push_byte(j.c.s.delim)
+                let (a, b) = r.span(x, m)
+                j.c.push(x, data[a..b], mut out)
+            }
+        }
     }
     j.c.s.finish(from, mut out)
 }
@@ -46,7 +71,7 @@ pub fn select(a: bsv.args.Args) needs { std.os.Libc, std.tasks.Tasks, std.sys.En
     if !bare { bsv.run.put(out, s, chosen.map { k => h.fields[k].clone() })? }
     if h.fields.is_empty() { return }
     let p = bsv.flow.Plan { out, ..bsv.flow.Plan.new(t, h, bare) }
-    let _ = bsv.flow.run(t, p, Rewrite { c: bsv.rows.Recode.new(t.d, s), fields: p.fields, columns: .Some(chosen) })?
+    let _ = bsv.flow.run(t, p, Rewrite { c: bsv.rows.Recode.new(t.d, s), fields: p.fields, columns: .Some(stretches(chosen)) })?
 }
 
 /// Writes all records of a plan.

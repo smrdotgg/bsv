@@ -565,3 +565,46 @@ pub fn compile(pattern: str, fold: bool) -> regex.Matcher fails { bsv.fault.Faul
         .Err(_) => return fail bsv.fault.bad("CompiledTooBig(10485760)")
     }
 }
+
+/// Finds places in raw text where a match can be. Every match has one of a few words in it.
+pub enum Hint {
+    Word { word: std.bytes.Bytes }
+    Words { words: regex.Matcher }
+}
+
+/// A hint for a pattern, if there is one that works with this dialect.
+pub fn hint(pattern: str, fold: bool, d: bsv.scan.Dialect) -> Option<Hint> {
+    if d.escape.is_some() { return .None }
+    let .Ok(good) = try { plain(pattern)? } else { return .None }
+    let .Ok(info) = try { regex.analyze_runtime(if fold { "(?i)$good" } else { good.clone() })? } else { return .None }
+    let words = info.required_literals
+    if words.is_empty() { return .None }
+    let all = std.bytes.Bytes.new()
+    for i in 0..words.len() {
+        let w = std.bytes.of_str(words[i].text)
+        // Where a quoted field says one quote, the text has two.
+        if w.is_empty() || (d.quoting && std.bytes.find_byte(w, 0, w.len(), d.quote) < w.len()) { return .None }
+        if i > 0 { all.push_byte('|') }
+        all.push_str(if words[i].fold { "(?i:" } else { "(?:" })
+        for c in w {
+            if c >= 0x80 { return .None }
+            if !std.text.is_ascii_alnum(c) { all.push_str("\\x") }
+            if std.text.is_ascii_alnum(c) { all.push_byte(c) } else { all.push_hex(c.to_u64(), 2, .Lower) }
+        }
+        all.push_byte(')')
+    }
+    if words.len() == 1 && !words[0].fold { return .Some(.Word { word: std.bytes.Bytes.from_vec(std.bytes.of_str(words[0].text)) }) }
+    match try { regex.Matcher.compile(bsv.fault.text_of(all.view_of()), budget: .Runtime)? } {
+        .Ok(m) => .Some(.Words { words: m })
+        .Err(_) => .None
+    }
+}
+
+/// The first such place in `from..to`, or `to`.
+@inline
+pub fn Hint.find(h: Hint, data: [u8], from: u64, to: u64, mut scratch: regex.Scratch) -> u64 {
+    match h {
+        .Word { word } => std.bytes.find(data, from, to, word.view_of())
+        .Words { words } => if words.find_bytes_at_scratch(data[from..to], 0, mut scratch) is .Some(s) { from + s.lo } else { to }
+    }
+}

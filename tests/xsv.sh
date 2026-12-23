@@ -4,7 +4,8 @@
 #   tests/xsv.sh DIR          puts the program at DIR/xsv
 #   tests/xsv.sh DIR BSV      runs xsv's own tests, but with BSV in the place of xsv
 #
-# Needs git and Rust.
+# Needs git and Rust. Set RUSTUP_TOOLCHAIN=1.52.1 for a program that acts like the one xsv released.
+# Built with a newer Rust it writes -0 instead of 0, and it sorts NaN in another order.
 set -eu
 
 commit=2b4cbaa0eecf7b507a612632fe00289b1b358c15

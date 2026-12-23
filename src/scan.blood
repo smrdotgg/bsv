@@ -76,6 +76,8 @@ pub struct Carry {
     /// The last byte was a quote that may have closed a field.
     pub closed: u64
     pub escaped: bool
+    /// Some quotes so far weren't where they belong.
+    pub strange: bool = false
 }
 
 pub const ALL: u64 = 0xffff_ffff_ffff_ffff
@@ -120,13 +122,12 @@ pub fn block(d: Dialect, v: simd<u8, 64>, mut c: Carry) -> Ends {
     let delim = (v == d.delim).bitmask()
     let newline = ((v == '\n') | (v == '\r')).bitmask()
     let quotes = if d.quoting { (v == d.quote).bitmask() } else { 0 }
-    if (quotes | c.inside) == 0 {
+    if (quotes | c.inside | c.closed) == 0 {
         // After a newline another one ends nothing.
         let rows = newline & ~((newline << 1) | c.newline)
         let seps = delim | rows
         c.sep = (delim | newline) >> 63
         c.newline = newline >> 63
-        c.closed = 0
         return Ends { seps, rows, quotes: 0 }
     }
     quoted_block(d, v, delim, newline, quotes, mut c)
@@ -134,7 +135,7 @@ pub fn block(d: Dialect, v: simd<u8, 64>, mut c: Carry) -> Ends {
 
 @inline @overflow(wrap)
 fn quoted_block(d: Dialect, v: simd<u8, 64>, delim_in: u64, newline_in: u64, quotes: u64, mut c: Carry) -> Ends {
-    if quotes == 0 { return Ends { seps: 0, rows: 0, quotes: 0 } }
+    if quotes == 0 && c.inside != 0 { return Ends { seps: 0, rows: 0, quotes: 0 } }
     let inside = prefix_xor(quotes) ^ c.inside
     let delim = delim_in & ~inside
     let newline = newline_in & ~inside
@@ -170,7 +171,7 @@ pub fn odd_block(d: Dialect, v: simd<u8, 64>, mut c: Carry) -> Ends {
         }
         at = next
     }
-    c = Carry.at(at)
+    c = Carry { strange: true, ..Carry.at(at) }
     out
 }
 
@@ -197,6 +198,9 @@ pub struct Index {
     pub rows: u64
     /// Whether any field may have a quote in it.
     pub quotes: bool
+    /// Whether some may have quotes where they don't belong. If not, every field that has any starts
+    /// and ends with one, and those in between come in pairs.
+    pub odd: bool
     /// Where the record after these starts, past any empty lines.
     pub next: u64
     /// The text ran out in the middle of a record, which starts at `next`.
@@ -204,7 +208,7 @@ pub struct Index {
 }
 
 pub fn Index.new() -> Index {
-    Index { ends: std.buf.filled<u32>(ROOM + 128, 0), len: 0, base: 0, rows: 0, quotes: false, next: 0, cut: false }
+    Index { ends: std.buf.filled<u32>(ROOM + 128, 0), len: 0, base: 0, rows: 0, quotes: false, odd: false, next: 0, cut: false }
 }
 
 const ROOM: u64 = 1 << 12
@@ -215,6 +219,42 @@ pub fn skip_newlines(data: [u8], at: u64) -> u64 {
     let i = at
     while i < data.len() && is_newline(data[i]) { i += 1 }
     i
+}
+
+/// Whether text without quotes is just records with a `\n` after each, `rows` of them.
+@overflow(wrap)
+pub fn is_tidy(data: [u8], rows: u64) -> bool {
+    let i: u64 = 0
+    let lines: u64 = 0
+    let returns: u64 = 0
+    while i + 64 <= data.len() {
+        let v = std.simd.u8x64.load(data, i)
+        lines += (v == '\n').bitmask().popcount()
+        returns |= (v == '\r').bitmask()
+        i += 64
+    }
+    while i < data.len() {
+        if data[i] == '\n' { lines += 1 }
+        if data[i] == '\r' { returns = 1 }
+        i += 1
+    }
+    returns == 0 && lines == rows && data.len() > 0 && data[data.len() - 1] == '\n'
+}
+
+/// Whether any byte is below 2.
+pub fn has_low(data: [u8]) -> bool {
+    let i: u64 = 0
+    let least = std.simd.u8x64.splat(255)
+    while i + 64 <= data.len() {
+        least = least.min(std.simd.u8x64.load(data, i))
+        i += 64
+    }
+    if (least < 2).bitmask() != 0 { return true }
+    while i < data.len() {
+        if data[i] < 2 { return true }
+        i += 1
+    }
+    false
 }
 
 /// Appends the position of every set bit.
@@ -310,6 +350,7 @@ pub fn Index.fill(mut x: Index, d: Dialect, data: [u8], from: u64, to: u64, last
         }
     }
     x.quotes = quotes != 0
+    x.odd = c.strange || !plain || (c.inside != 0 && at >= data.len())
     x.len = whole
     x.next = next
 }

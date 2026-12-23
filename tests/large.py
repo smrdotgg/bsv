@@ -43,7 +43,7 @@ CASES = [
     ["cat", "rows", "{a}", "{q}"], ["cat", "columns", "{a}", "{q}"], ["cat", "columns", "--pad", "{q}", "{a}"],
     ["fixlengths", "-l", "4", "{q}"], ["fixlengths", "{a}"],
     ["flatten", "{q}"], ["table", "{a}"], ["table", "{q}"], ["headers", "{a}"],
-    ["split", "-s", "7000", "out", "{q}"], ["partition", "city", "out", "{q}"], ["sample", "100000", "{q}"],
+    ["split", "-s", "7000", "out", "{q}"], ["partition", "city", "out", "{q}"], ["sample", "100000000", "{q}"],
 ]
 
 
@@ -78,7 +78,9 @@ def main():
         names = {"a": os.path.join(tmp, "a.csv"), "q": os.path.join(tmp, "q.csv")}
         make(names["a"], opts.rows, opts.seed * 2, False)
         make(names["q"], opts.rows, opts.seed * 2 + 1, True)
-        jobs = [(c, False) for c in CASES] + [(c, True) for c in CASES if c[0] in ("count", "select", "sort", "stats", "search", "fmt")]
+        # Some values only differ in case, which files on a Mac can't.
+        cases = [c for c in CASES if c[0] != "partition" or sys.platform != "darwin"]
+        jobs = [(c, False) for c in cases] + [(c, True) for c in cases if c[0] in ("count", "select", "sort", "stats", "search", "fmt")]
 
         def one(job):
             i, (case, piped) = job

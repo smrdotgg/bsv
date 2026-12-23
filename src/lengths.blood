@@ -34,7 +34,7 @@ impl bsv.flow.Job<bsv.scan.Index> for Fix {
                     if k > 0 { p.out.push_byte(j.c.s.delim) }
                     if k < r.fields {
                         let (a, b) = r.span(x, k)
-                        j.c.push(data[a..b], !x.quotes, mut p.out)
+                        j.c.push(x, data[a..b], mut p.out)
                     }
                 }
                 j.c.s.finish(from, mut p.out)

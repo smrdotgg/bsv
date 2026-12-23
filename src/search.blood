@@ -1,35 +1,66 @@
 /// `search`: the records with a field that a pattern matches.
 namespace bsv.search
 
-struct Search { c: bsv.rows.Recode, fields: u64, columns: Vec<u64>, pattern: regex.Matcher, invert: bool }
+struct Search {
+    c: bsv.rows.Recode
+    fields: u64
+    columns: Vec<u64>
+    pattern: regex.Matcher
+    /// Where to look first.
+    hint: Option<bsv.pattern.Hint>
+    invert: bool
+}
 
-struct State { x: bsv.scan.Index, room: std.bytes.Bytes, scratch: regex.Scratch }
+struct State { x: bsv.scan.Index, room: std.bytes.Bytes, scratch: regex.Scratch, near: regex.Scratch }
 
 impl bsv.flow.Job<State> for Search {
-    fn state(j: Search) -> State { State { x: bsv.scan.Index.new(), room: std.bytes.Bytes.new(), scratch: j.pattern.scratch() } }
+    fn state(j: Search) -> State {
+        State { x: bsv.scan.Index.new(), room: std.bytes.Bytes.new(), scratch: j.pattern.scratch(), near: if j.hint is .Some(.Words { words }) { words.scratch() } else { regex.Scratch.new() } }
+    }
     fn work(j: Search, mut s: State, data: [u8], c: bsv.flow.Chunk, mut p: bsv.flow.Part) -> bsv.flow.Done {
-        bsv.flow.windows(j.c.d, j.fields, data, c, mut s.x) { x =>
-            bsv.rows.each(j.c.d, data, x, j.fields) { r =>
-                let hit = false
-                for k in j.columns {
-                    let (a, b) = r.span(x, k)
-                    let text = if x.quotes { bsv.field.text(j.c.d, data[a..b], mut s.room) } else { data[a..b] }
-                    if j.pattern.is_match_bytes_at_scratch(text, 0, mut s.scratch) {
-                        hit = true
-                        break
-                    }
+        let open = bsv.rows.Stretch {}
+        let done = bsv.flow.windows(j.c.d, j.fields, data, c, mut s.x) { x =>
+            let from: u64 = 0
+            if !x.odd && j.hint is .Some(h) {
+                let start = x.base
+                while from < x.rows {
+                    let at = h.find(data, start, x.next, mut s.near)
+                    let row = if at < x.next { x.row_at(at, from, j.fields) } else { x.rows }
+                    if j.invert { for i in from..row { j.c.add(data, x, x.row(data, i, j.fields), mut open, mut p.out) } }
+                    if row == x.rows { break }
+                    let r = x.row(data, row, j.fields)
+                    if j.hits(data, x, r, mut s.room, mut s.scratch) != j.invert { j.c.add(data, x, r, mut open, mut p.out) }
+                    from = row + 1
+                    start = std.num.min(r.span(x, j.fields - 1).1 + 1, x.next)
                 }
-                if hit != j.invert { j.c.push_row(data, x, r, mut p.out) }
+            } else {
+                bsv.rows.each(j.c.d, data, x, j.fields) { r =>
+                    if j.hits(data, x, r, mut s.room, mut s.scratch) != j.invert { j.c.add(data, x, r, mut open, mut p.out) }
+                }
             }
         }
+        j.c.close(data, mut open, mut p.out)
+        done
     }
     fn keep(j: Search, mut p: bsv.flow.Part) {}
+}
+
+/// Whether the pattern matches one of the fields.
+@inline
+priv fn Search.hits(j: Search, data: [u8], x: bsv.scan.Index, r: bsv.rows.Row, mut room: std.bytes.Bytes, mut scratch: regex.Scratch) -> bool {
+    for k in j.columns {
+        let (a, b) = r.span(x, k)
+        let text = if x.quotes { bsv.field.text(j.c.d, data[a..b], mut room) } else { data[a..b] }
+        if j.pattern.is_match_bytes_at_scratch(text, 0, mut scratch) { return true }
+    }
+    false
 }
 
 pub fn run(a: bsv.args.Args) needs { std.os.Libc, std.tasks.Tasks, std.sys.Env } fails { bsv.fault.Fault } {
     let columns = bsv.columns.parse((a.value("--select") ?? std.bytes.Bytes.new()).view_of())?
     let src = bsv.text.Source.new(a.word("<input>"), a.char("--delimiter")?)
-    let pattern = bsv.pattern.compile(bsv.fault.text_of((a.word("<regex>") ?? std.bytes.Bytes.new()).view_of()), a.has("--ignore-case"))?
+    let words = bsv.fault.text_of((a.word("<regex>") ?? std.bytes.Bytes.new()).view_of())
+    let pattern = bsv.pattern.compile(words, a.has("--ignore-case"))?
     let t = src.open(true)?
     defer t.close()
     let out = bsv.run.output(a, mut t)?
@@ -41,5 +72,5 @@ pub fn run(a: bsv.args.Args) needs { std.os.Libc, std.tasks.Tasks, std.sys.Env }
     if !bare { bsv.run.put(out, s, h.fields)? }
     if h.fields.is_empty() { return }
     let p = bsv.flow.Plan { out, ..bsv.flow.Plan.new(t, h, bare) }
-    let _: bsv.flow.Outcome<State> = bsv.flow.run(t, p, Search { c: bsv.rows.Recode.new(t.d, s), fields: p.fields, columns: chosen, pattern, invert: a.has("--invert-match") })?
+    let _: bsv.flow.Outcome<State> = bsv.flow.run(t, p, Search { c: bsv.rows.Recode.new(t.d, s), fields: p.fields, columns: chosen, pattern, hint: bsv.pattern.hint(words, a.has("--ignore-case"), t.d), invert: a.has("--invert-match") })?
 }

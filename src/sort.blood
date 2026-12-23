@@ -1,101 +1,180 @@
 /// `sort`: all records in order of some of their fields.
 ///
-/// Each record has a small entry that says where it is, with the first bytes of its key, or its
-/// first number, as an integer that is in the same order. Most comparisons need no more than that.
+/// What a record is sorted by is written as a key: bytes that are in the same order as the records,
+/// for any columns, as text or as numbers. The first eight bytes of a key, as one number, are kept
+/// with where the record is. A sample of all keys then says how to cut the records into ranges that
+/// fit in a worker's cache, and each range is sorted on its own.
 namespace bsv.sort
 
 @derive(Copy)
 struct Entry {
-    /// In the same order as the first column, but not all that differ do so here.
+    /// Eight bytes of the key, turned around for a reverse sort.
     head: u64
     /// Where the record is.
     start: u64
     size: u32
-    /// Where the first column is in it, or that it has escaped quotes.
-    from: u32
+    /// Where the key is among the keys of `list`.
+    at: u32
+    list: u32
+    /// How long it is, with [[CUT]] and [[QUOTED]].
     len: u32
 }
 
-/// Instead of a field's length if what it says isn't there in one piece.
-const ODD: u32 = 0xffff_ffff
+/// The key goes on, but the rest isn't there.
+const CUT: u32 = 1 << 31
+/// The record has quotes in it.
+const QUOTED: u32 = 1 << 30
+/// The longest part of a key to keep. A multiple of eight.
+const MOST: u64 = 32
+
+@inline(always)
+priv fn Entry.length(e: Entry) -> u64 { (e.len & (QUOTED - 1)).to_u64() }
 
 /// What to sort by.
-struct Order { d: bsv.scan.Dialect, columns: Vec<u64>, numeric: bool, reverse: bool }
+struct Order {
+    d: bsv.scan.Dialect
+    columns: Vec<u64>
+    numeric: bool
+    reverse: bool
+    /// All numbers are whole, and some of them too large for a float.
+    whole: bool
+}
 
-/// The entries of a part of the input.
-struct Gather { o: Order, fields: u64, lists: view std.sync.Mutex<Vec<Vec<Entry>>>, strange: view std.sync.Mutex<bool> }
+/// The entries of a part of the input, and their keys.
+struct List { entries: Vec<Entry>, keys: std.bytes.Bytes }
+
+/// Finds the entries of all records.
+struct Gather { o: Order, fields: u64, lists: view std.sync.Mutex<Vec<List>>, oddities: view std.sync.Mutex<u64> }
 
 struct State { x: bsv.scan.Index, room: std.bytes.Bytes }
 
-priv fn head_of(text: [u8]) -> u64 {
-    if text.len() >= 8 { return std.bytes.load_u64_be(text, 0) }
-    let n: u64 = 0
-    for i in 0..8 { n = (n << 8) | if i < text.len() { text[i].to_u64() } else { 0 } }
-    n
-}
+priv fn state_of() -> State { State { x: bsv.scan.Index.new(), room: std.bytes.Bytes.new() } }
 
 /// Numbers as integers in the same order. What isn't one comes first.
-priv fn rank(n: bsv.number.Number) -> u64 {
+priv fn rank(n: bsv.number.Number, whole: bool) -> u64 {
     let x = match n {
         .None => return 0
-        .Whole { n: v } => v.to_f64()
+        .Whole { n: v } => if whole { return v.to_u64() ^ (1 << 63) } else { v.to_f64() }
         .Real { x: v } => v + 0.0
     }
     let b = x.to_bits()
     if b >> 63 == 0 { b | (1 << 63) } else { ~b }
 }
 
+/// Appends the key of a record, or at least `most` bytes of it. False if there is more. `low` says
+/// that there may be bytes below 2 in it.
+@inline
+priv fn Order.push_key(o: Order, data: [u8], x: bsv.scan.Index, r: bsv.rows.Row, most: u64, low: bool, mut room: std.bytes.Bytes, mut out: std.bytes.Bytes, mut oddities: u64) -> bool {
+    let from = out.len()
+    for i in 0..o.columns.len() {
+        let had = out.len() - from
+        if had >= most {
+            out.truncate(from + most)
+            // The rest of the numbers still matter.
+            if o.numeric { for k in i..o.columns.len() {
+                let (a, b) = r.span(x, o.columns[k])
+                oddities |= oddity(bsv.number.read(bsv.field.text(o.d, data[a..b], mut room)))
+            } }
+            return false
+        }
+        let (a, b) = r.span(x, o.columns[i])
+        let text = if x.quotes { bsv.field.text(o.d, data[a..b], mut room) } else { data[a..b] }
+        if o.numeric {
+            let n = bsv.number.read(text)
+            oddities |= oddity(n)
+            out.push_u64_be(rank(n, o.whole))
+            // Two records without a number here are equal, whatever follows.
+            if n is .None {
+                for k in i + 1..o.columns.len() {
+                    let (c, e) = r.span(x, o.columns[k])
+                    oddities |= oddity(bsv.number.read(bsv.field.text(o.d, data[c..e], mut room)))
+                }
+                return true
+            }
+            continue
+        }
+        let n = std.num.min(text.len(), most - had)
+        if low {
+            // Zero ends a field, so that a shorter one comes first.
+            for c in text[0..n] {
+                if c < 2 {
+                    out.push_byte(1)
+                    out.push_byte(c + 1)
+                } else { out.push_byte(c) }
+            }
+        } else { out.push_bytes(text[0..n]) }
+        if n < text.len() || out.len() - from >= most {
+            out.truncate(from + most)
+            return false
+        }
+        out.push_byte(0)
+    }
+    true
+}
+
+/// Eight bytes of a key from `depth` on, with zeros after its end.
+@inline(always) @overflow(wrap)
+priv fn load(keys: [u8], e: Entry, depth: u64) -> u64 {
+    let n = e.length()
+    if n <= depth { return 0 }
+    let v = std.bytes.load_u64_be(keys, e.at.to_u64() + depth)
+    let left = n - depth
+    if left < 8 { v & ~(bsv.scan.ALL >> (left * 8)) } else { v }
+}
+
 impl bsv.flow.Job<State> for Gather {
     fn start(j: Gather) {
         j.lists.with { mut l => l.clear() }
-        j.strange.with { mut s => s = false }
+        j.oddities.with { mut s => s = 0 }
     }
-    fn state(j: Gather) -> State { State { x: bsv.scan.Index.new(), room: std.bytes.Bytes.new() } }
+    fn state(j: Gather) -> State { state_of() }
     fn work(j: Gather, mut s: State, data: [u8], c: bsv.flow.Chunk, mut p: bsv.flow.Part) -> bsv.flow.Done {
-        let first = j.o.columns[0]
-        bsv.flow.windows(j.o.d, j.fields, data, c, mut s.x) { x =>
-            bsv.rows.each(j.o.d, data, x, j.fields) { r =>
-                let (a, b) = r.span(x, first)
-                let (_, end) = r.span(x, r.fields - 1)
-                let text = data[a..b]
-                let from = (a - r.start).to_u32()
-                let len = (b - a).to_u32()
-                if x.quotes && a < b && data[a] == j.o.d.quote && j.o.d.quoting {
-                    text = bsv.field.text(j.o.d, data[a..b], mut s.room)
-                    // A field with nothing escaped only loses its quotes.
-                    if text.len() + 2 == b - a && std.bytes.find_byte(data, a + 1, b, j.o.d.quote) == b - 1 {
-                        from += 1
-                        len -= 2
-                    } else { len = ODD }
-                }
-                let head: u64 = 0
-                if j.o.numeric {
-                    let n = bsv.number.read(text)
-                    head = rank(n)
-                    p.count |= oddity(n)
-                    for k in 1..j.o.columns.len() {
-                        let (from, to) = r.span(x, j.o.columns[k])
-                        p.count |= oddity(bsv.number.read(bsv.field.text(j.o.d, data[from..to], mut s.room)))
-                    }
-                } else { head = head_of(text) }
-                p.words.push(if j.o.reverse { ~head } else { head })
+        let o = j.o
+        let flip = if o.reverse { bsv.scan.ALL } else { 0 }
+        let odd: u64 = 0
+        let done = bsv.flow.windows(o.d, j.fields, data, c, mut s.x) { x =>
+            let low = !o.numeric && bsv.scan.has_low(data[x.base..std.num.max(x.next, x.base)])
+            bsv.rows.each(o.d, data, x, j.fields) { r =>
+                let at = p.out.len()
+                let all = o.push_key(data, x, r, MOST, low, mut s.room, mut p.out, mut odd)
+                let n = p.out.len() - at
+                let end = r.span(x, r.fields - 1).1
+                let quoted = x.quotes && std.bytes.find_byte(data, r.start, end, o.d.quote) < end
+                // The key's first bytes, which may be fewer than eight.
+                for _ in n..8 { p.out.push_byte(0) }
+                p.words.push(std.bytes.load_u64_be(p.out.view_of(), at) ^ flip)
+                if n < 8 { p.out.truncate(at + n) }
                 p.words.push(r.start)
-                p.words.push(((end - r.start) << 32) | from.to_u64())
-                p.words.push(len.to_u64())
+                p.words.push(((end - r.start) << 32) | at)
+                p.words.push(n | if all { 0 } else { CUT.to_u64() } | if quoted { QUOTED.to_u64() } else { 0 })
+            }
+        }
+        p.count = odd
+        for _ in 0..8 { p.out.push_byte(0) }
+        done
+    }
+    fn keep(j: Gather, mut p: bsv.flow.Part) {
+        let odd = p.count
+        if odd != 0 { j.oddities.with { mut s => s |= odd } }
+        let some: Option<(Vec<u64>, std.bytes.Bytes)> = .Some((p.words.clone(), std.mem.take(mut p.out)))
+        j.lists.with { mut l =>
+            if some.take() is .Some(v) {
+                let (words, keys) = v
+                l.push(List { entries: unpack(words, l.len().to_u32()), keys })
             }
         }
     }
-    fn keep(j: Gather, mut p: bsv.flow.Part) {
-        let list: Vec<Entry> = Vec.with_capacity(p.words.len() / 4)
-        for i in 0..p.words.len() / 4 {
-            let w = p.words[i * 4 + 2]
-            list.push(Entry { head: p.words[i * 4], start: p.words[i * 4 + 1], size: (w >> 32).to_u32(), from: (w & 0xffff_ffff).to_u32(), len: p.words[i * 4 + 3].to_u32() })
-        }
-        let strange = p.count & 1 != 0 || p.count & 6 == 6
-        if strange { j.strange.with { mut s => s = true } }
-        let some: Option<Vec<Entry>> = .Some(list)
-        j.lists.with { mut l => if some.take() is .Some(v) { l.push(v) } }
+}
+
+priv fn unpack(words: Vec<u64>, list: u32) -> Vec<Entry> {
+    let out: Vec<Entry> = Vec.with_capacity(words.len() / 4)
+    let i: u64 = 0
+    while i + 4 <= words.len() {
+        let w = words[i + 2]
+        out.push(Entry { head: words[i], start: words[i + 1], size: (w >> 32).to_u32(), at: (w & 0xffff_ffff).to_u32(), list, len: words[i + 3].to_u32() })
+        i += 4
     }
+    out
 }
 
 /// Bits for numbers that can keep others from being in any order: 1 for one that isn't a number, and
@@ -103,7 +182,8 @@ impl bsv.flow.Job<State> for Gather {
 priv fn oddity(n: bsv.number.Number) -> u64 {
     match n {
         .None => 0
-        .Whole { n: v } => if v > (1 << 53) || v < -(1 << 53) { 2 } else { 0 }
+        // The smallest one would look like something that isn't a number.
+        .Whole { n: v } => if v == -9223372036854775807 - 1 { 1 } else if v > (1 << 53) || v < -(1 << 53) { 2 } else { 0 }
         .Real { x } => if x != x { 1 } else { 4 }
     }
 }
@@ -165,55 +245,64 @@ priv fn Order.compare_far(o: Order, data: [u8], a: Entry, b: Entry) -> std.Order
     .Equal
 }
 
-/// Compares two records whose heads are the same, in the order they were asked for.
-priv fn Order.compare(o: Order, data: [u8], a: Entry, b: Entry) -> std.Ordering {
-    let c: std.Ordering = .Equal
-    if !o.numeric && a.len != ODD && b.len != ODD {
-        let x = a.start + a.from.to_u64()
-        let y = b.start + b.from.to_u64()
-        c = std.bytes.cmp(data[x..x + a.len.to_u64()], data[y..y + b.len.to_u64()])
-        if c == .Equal && o.columns.len() > 1 { c = o.compare_far(data, a, b) }
-    } else { c = o.compare_far(data, a, b) }
+/// Compares the keys of two records whose heads are the same, as far as they are there.
+priv fn Order.tails(o: Order, lists: Vec<List>, a: Entry, b: Entry) -> std.Ordering {
+    let m = a.length()
+    let n = b.length()
+    if m <= 8 || n <= 8 { return .Equal }
+    let c = std.bytes.cmp(lists[a.list.to_u64()].keys.view_range(a.at.to_u64() + 8, a.at.to_u64() + m), lists[b.list.to_u64()].keys.view_range(b.at.to_u64() + 8, b.at.to_u64() + n))
     if o.reverse { c.reverse() } else { c }
 }
 
-/// Whether record `a` goes before record `b`. Those that are equal stay in the order they were in.
+/// Records in order of the first eight bytes of their keys, and those with the same in the order
+/// they came in.
 @inline
-priv fn Order.before(o: Order, data: [u8], a: Entry, b: Entry) -> bool {
-    if a.head != b.head { return a.head < b.head }
-    match o.compare(data, a, b) {
-        .Less => true
-        .Greater => false
-        .Equal => a.start < b.start
+priv fn by_head(a: Entry, b: Entry) -> std.Ordering {
+    if a.head != b.head { return if a.head < b.head { .Less } else { .Greater } }
+    a.start.cmp(b.start)
+}
+
+/// Sorts `v[from..to]`, of which the keys are the same up to `depth`. `own` has the keys if they
+/// aren't in the lists.
+priv fn Order.arrange(o: Order, data: [u8], lists: Vec<List>, own: Option<std.bytes.Bytes>, mut v: Vec<Entry>, from: u64, to: u64, depth: u64, mut s: State) {
+    std.slice.sort_unstable_by(mut v.slice_mut(from, to)) { a, b => by_head(a, b) }
+    let flip = if o.reverse { bsv.scan.ALL } else { 0 }
+    let next = depth + 8
+    let i = from
+    while i < to {
+        let head = v[i].head
+        let k = i + 1
+        while k < to && v[k].head == head { k += 1 }
+        if k - i > 1 && v[i].length() > next {
+            for m in i..k {
+                let e = v[m]
+                v[m].head = flip ^ if own is .Some(keys) { load(keys.view_of(), e, next) } else { load(lists[e.list.to_u64()].keys.view_of(), e, next) }
+            }
+            o.arrange(data, lists, own, mut v, i, k, next, mut s)
+        } else if k - i > 1 && v[i].len & CUT != 0 { o.arrange_far(data, lists, mut v, i, k, next, mut s) }
+        i = k
     }
 }
 
-@inline
-priv fn Order.order(o: Order, data: [u8], a: Entry, b: Entry) -> std.Ordering {
-    if a.start == b.start { .Equal } else if o.before(data, a, b) { .Less } else { .Greater }
-}
-
-/// The part of the output that a worker makes: everything from one of the marks up to the next.
-priv fn Order.part(o: Order, data: [u8], lists: Vec<Vec<Entry>>, cuts: Vec<Vec<u64>>, i: u64) -> Vec<Entry> {
-    let mine: Vec<Entry> = []
-    for k in 0..lists.len() { for e in lists[k][cuts[i][k]..cuts[i + 1][k]] { mine.push(e) } }
-    mine.sort_by { a, b => o.order(data, a, b) }
-    mine
-}
-
-/// Writes the records in order.
-struct Printer { c: bsv.rows.Recode, fields: u64 }
-
-priv fn Printer.push(p: Printer, data: [u8], e: Entry, mut x: bsv.scan.Index, mut out: std.bytes.Bytes) {
-    let end = e.start + e.size.to_u64()
-    if p.c.same && std.bytes.find_byte(data, e.start, end, p.c.d.quote) == end {
-        let from = out.len()
-        out.push_bytes(data[e.start..end])
-        p.c.s.finish(from, mut out)
-        return
+/// The same for keys that go on after what the lists have of them.
+@inline(never)
+priv fn Order.arrange_far(o: Order, data: [u8], lists: Vec<List>, mut v: Vec<Entry>, from: u64, to: u64, depth: u64, mut s: State) {
+    let keys = std.bytes.Bytes.new()
+    let flip = if o.reverse { bsv.scan.ALL } else { 0 }
+    let odd: u64 = 0
+    for i in from..to {
+        let e = v[i]
+        let end = e.start + e.size.to_u64()
+        s.x.fill(o.d, data[0..end], e.start, end, true)
+        let at = keys.len()
+        let _ = o.push_key(data, s.x, bsv.rows.Row { start: e.start, first: 0, fields: s.x.len }, bsv.scan.ALL, true, mut s.room, mut keys, mut odd)
+        v[i].at = at.to_u32()
+        v[i].len = (keys.len() - at).to_u32() | (e.len & QUOTED)
     }
-    x.fill(p.c.d, data[0..end], e.start, end, true)
-    p.c.push_row(data, x, bsv.rows.Row { start: e.start, first: 0, fields: p.fields }, mut out)
+    for _ in 0..8 { keys.push_byte(0) }
+    for i in from..to { v[i].head = flip ^ load(keys.view_of(), v[i], depth) }
+    let own: Option<std.bytes.Bytes> = .Some(keys)
+    o.arrange(data, lists, own, mut v, from, to, depth, mut s)
 }
 
 pub fn run(a: bsv.args.Args) needs { std.os.Libc, std.tasks.Tasks, std.sys.Env } fails { bsv.fault.Fault } {
@@ -234,13 +323,14 @@ pub fn run(a: bsv.args.Args) needs { std.os.Libc, std.tasks.Tasks, std.sys.Env }
         // Nothing to go by, so nothing changes.
         return copy(a, mut t, p, c, head)?
     }
-    let o = Order { d: t.d, columns: chosen, numeric: a.has("--numeric"), reverse: a.has("--reverse") }
-    let lists = std.sync.Mutex.new(Vec<Vec<Entry>>.new())
-    let strange = std.sync.Mutex.new(false)
-    let done = try { let _: bsv.flow.Outcome<State> = bsv.flow.run(t, p, Gather { o: o.clone(), fields: p.fields, lists, strange })? }
-    let entries = lists.into_inner()
-    let odd = strange.into_inner()
-    done?
+    let o = Order { d: t.d, columns: chosen, numeric: a.has("--numeric"), reverse: a.has("--reverse"), whole: false }
+    let (lists, odd) = gather(t, p, o)?
+    // Floats can't tell large whole numbers apart, but without any floats there is no need for them.
+    if odd == 2 {
+        o.whole = true
+        let (again, _) = gather(t, p, o)?
+        lists = again
+    }
     // The output can be the input.
     let path = a.value("--output")
     if path is .Some(f) && try { std.os.stat_bytes(f.view_of())? } is .Ok(st) && t.is(bsv.text.identity(st)) { t.own() }
@@ -248,8 +338,18 @@ pub fn run(a: bsv.args.Args) needs { std.os.Libc, std.tasks.Tasks, std.sys.Env }
     bsv.run.write(out, head.view_of())?
     let print = Printer { c, fields: p.fields }
     let data: [u8] = t.data()
-    if odd { return write_strange(o, data, entries, print, out)? }
-    write_sorted(o, data, entries, print, p.workers, out)?
+    if odd & 1 != 0 || odd & 6 == 6 { return write_strange(o, data, lists, print, out)? }
+    write_sorted(o, data, lists, print, p.workers, std.num.clamp(p.chunk >> 8, 1, RANGE), out)?
+}
+
+priv fn gather(t: bsv.text.Text, p: bsv.flow.Plan, o: Order) -> (Vec<List>, u64) needs { std.os.Libc, std.tasks.Tasks } fails { bsv.fault.Fault } {
+    let lists = std.sync.Mutex.new(Vec<List>.new())
+    let oddities = std.sync.Mutex.new(0u64)
+    let done = try { let _: bsv.flow.Outcome<State> = bsv.flow.run(t, p, Gather { o: o.clone(), fields: p.fields, lists, oddities })? }
+    let all = lists.into_inner()
+    let odd = oddities.into_inner()
+    done?
+    (all, odd)
 }
 
 /// Copies the records as they are.
@@ -263,9 +363,9 @@ priv fn copy(a: bsv.args.Args, mut t: bsv.text.Text, p: bsv.flow.Plan, c: bsv.ro
 }
 
 /// Sorts numbers that aren't in any order, just as Rust does.
-priv fn write_strange(o: Order, data: [u8], lists: Vec<Vec<Entry>>, print: Printer, out: i32) needs { std.os.Libc } fails { bsv.fault.Fault } {
+priv fn write_strange(o: Order, data: [u8], lists: Vec<List>, print: Printer, out: i32) needs { std.os.Libc } fails { bsv.fault.Fault } {
     let all: Vec<Entry> = []
-    for l in lists { for e in l { all.push(e) } }
+    for l in lists { for e in l.entries { all.push(e) } }
     let order: Vec<u64> = Vec.from_fn(all.len()) { i => i }
     bsv.steady.sort(mut order) { a, b => o.compare_far(data, all[if o.reverse { b } else { a }], all[if o.reverse { a } else { b }]) == .Less }
     let x = bsv.scan.Index.new()
@@ -274,85 +374,164 @@ priv fn write_strange(o: Order, data: [u8], lists: Vec<Vec<Entry>>, print: Print
     bsv.run.write(out, b.view_of())?
 }
 
-/// Sorts the entries in ranges, each on its own, and writes one range after the other.
-priv fn write_sorted(o: Order, data: [u8], lists: Vec<Vec<Entry>>, print: Printer, workers: u64, out: i32) needs { std.os.Libc, std.tasks.Tasks } fails { bsv.fault.Fault } {
-    let total: u64 = 0
-    for l in lists { total += l.len() }
-    if total == 0 { return }
-    // Each list by itself first.
-    let sorted: Vec<Vec<Entry>> = []
-    if workers == 1 {
-        let all: Vec<Entry> = Vec.with_capacity(total)
-        for l in lists { for e in l { all.push(e) } }
-        sorted.push(o.in_order(data, all))
-    } else {
-        sorted = std.tasks.par_map_dynamic(lists, 1) { l => o.in_order(data, l) }
+/// Where the ranges end: keys, of which each range has those from one up to the next.
+struct Marks { heads: Vec<u64>, entries: Vec<Entry> }
+
+/// Which range a record is in: how many marks there are that don't come after it.
+@inline
+priv fn Order.place(o: Order, lists: Vec<List>, m: Marks, e: Entry) -> u64 {
+    let at: u64 = 0
+    let n = m.heads.len()
+    // How many have a smaller head.
+    while n > 0 {
+        let half = n - n / 2
+        at += if m.heads[at + half - 1] < e.head { half } else { 0 }
+        n -= half
     }
-    // A sample of all lists says where to cut them.
-    let parts = if workers == 1 { std.num.clamp(total / RANGE, 1, 1 << 20) } else { std.num.clamp(total / RANGE, workers * 4, 1 << 20) }
-    let marks: Vec<Entry> = []
-    let step = std.num.max(total / (parts * 16), 1)
-    for l in sorted {
-        let i = step / 2
-        while i < l.len() {
-            marks.push(l[i])
-            i += step
-        }
+    if at == m.heads.len() || m.heads[at] != e.head { return at }
+    let end = at + 1
+    while end < m.heads.len() && m.heads[end] == e.head { end += 1 }
+    while at < end {
+        let mid = (at + end) / 2
+        if o.tails(lists, m.entries[mid], e) == .Greater { end = mid } else { at = mid + 1 }
     }
-    marks.sort_unstable_by { a, b => o.order(data, a, b) }
-    let bounds: Vec<Entry> = []
-    for i in 1..parts {
-        let at = i * marks.len() / parts
-        if at < marks.len() && (bounds.is_empty() || bounds[bounds.len() - 1].start != marks[at].start) { bounds.push(marks[at]) }
-    }
-    let cuts: Vec<Vec<u64>> = []
-    cuts.push(Vec.filled(sorted.len(), 0u64))
-    for m in bounds {
-        let row: Vec<u64> = []
-        for l in sorted {
-            let lo: u64 = 0
-            let hi = l.len()
-            while lo < hi {
-                let mid = (lo + hi) / 2
-                if o.order(data, l[mid], m) == .Less { lo = mid + 1 } else { hi = mid }
-            }
-            row.push(lo)
-        }
-        cuts.push(row)
-    }
-    let last: Vec<u64> = []
-    for l in sorted { last.push(l.len()) }
-    cuts.push(last)
-    let i: u64 = 0
-    let n = cuts.len() - 1
-    while i < n {
-        let some: Vec<u64> = []
-        while i < n && some.len() < workers * 2 {
-            some.push(i)
-            i += 1
-        }
-        if workers == 1 {
-            for k in some { bsv.run.write(out, range(o, data, sorted, cuts, k, print).view_of())? }
-        } else {
-            let texts = std.tasks.par_map_dynamic(some, 1) { k => range(o, data, sorted, cuts, k, print) }
-            for b in texts { bsv.run.write(out, b.view_of())? }
-        }
-    }
+    at
 }
 
-/// How many records to write at a time.
-const RANGE: u64 = 1 << 15
+/// The entries of a list by range, and where each range starts.
+struct Dealt { entries: Vec<Entry>, starts: Vec<u32> }
 
-priv fn Order.in_order(o: Order, data: [u8], l: Vec<Entry>) -> Vec<Entry> {
-    let v = l.clone()
-    v.sort_unstable_by { a, b => o.order(data, a, b) }
+priv fn Order.deal(o: Order, lists: Vec<List>, m: Marks, i: u64) -> Dealt {
+    let l = lists[i].entries
+    let parts = m.heads.len() + 1
+    let places: Vec<u32> = Vec.with_capacity(l.len())
+    let starts: Vec<u32> = Vec.filled(parts + 1, 0u32)
+    for e in l {
+        let k = o.place(lists, m, e)
+        places.push(k.to_u32())
+        starts[k + 1] += 1
+    }
+    for k in 0..parts { starts[k + 1] += starts[k] }
+    let next = starts.clone()
+    let entries: Vec<Entry> = Vec.filled(l.len(), Entry { head: 0, start: 0, size: 0, at: 0, list: 0, len: 0 })
+    for k in 0..l.len() {
+        let p = places[k].to_u64()
+        entries[next[p].to_u64()] = l[k]
+        next[p] += 1
+    }
+    Dealt { entries, starts }
+}
+
+/// The records of one range, in order.
+priv fn Order.range(o: Order, data: [u8], lists: Vec<List>, dealt: Vec<Dealt>, k: u64) -> Vec<Entry> {
+    let n: u64 = 0
+    for d in dealt { n += (d.starts[k + 1] - d.starts[k]).to_u64() }
+    let v: Vec<Entry> = Vec.with_capacity(n)
+    for d in dealt { for e in d.entries[d.starts[k].to_u64()..d.starts[k + 1].to_u64()] { v.push(e) } }
+    let s = state_of()
+    o.arrange(data, lists, .None, mut v, 0, n, 0, mut s)
     v
 }
 
-/// The text of one range.
-priv fn range(o: Order, data: [u8], lists: Vec<Vec<Entry>>, cuts: Vec<Vec<u64>>, i: u64, print: Printer) -> std.bytes.Bytes {
-    let x = bsv.scan.Index.new()
-    let b = std.bytes.Bytes.new()
-    for e in o.part(data, lists, cuts, i) { print.push(data, e, mut x, mut b) }
-    b
+/// How many records a range should have.
+const RANGE: u64 = 1 << 12
+
+/// Sorts the entries in ranges of about `size` records and writes one range after the other.
+priv fn write_sorted(o: Order, data: [u8], lists: Vec<List>, print: Printer, workers: u64, size: u64, out: i32) needs { std.os.Libc, std.tasks.Tasks } fails { bsv.fault.Fault } {
+    let total: u64 = 0
+    for l in lists { total += l.entries.len() }
+    if total == 0 { return }
+    let parts = std.num.clamp(total / size, 1, 1 << 12)
+    // Records from all over the input stand for the rest.
+    let some: Vec<Entry> = []
+    let step = std.num.max(total / (parts * 32), 1)
+    let at = step / 2
+    for l in lists {
+        while at < l.entries.len() {
+            some.push(l.entries[at])
+            at += step
+        }
+        at -= l.entries.len()
+    }
+    some.sort_unstable_by { a, b =>
+        let c = by_head(a, b)
+        if a.head != b.head { c } else {
+            let t = o.tails(lists, a, b)
+            if t == .Equal { c } else { t }
+        }
+    }
+    let m = Marks { heads: [], entries: [] }
+    for i in 1..parts {
+        let k = i * some.len() / parts
+        if k >= some.len() { continue }
+        let e = some[k]
+        let n = m.heads.len()
+        if n > 0 && m.heads[n - 1] == e.head && o.tails(lists, m.entries[n - 1], e) == .Equal { continue }
+        m.heads.push(e.head)
+        m.entries.push(e)
+    }
+    let ids: Vec<u64> = Vec.from_fn(lists.len()) { i => i }
+    let ranges: Vec<u64> = Vec.from_fn(m.heads.len() + 1) { i => i }
+    let dealt: Vec<Dealt> = []
+    let sorted: Vec<Vec<Entry>> = []
+    if workers == 1 {
+        for i in ids { dealt.push(o.deal(lists, m, i)) }
+        for k in ranges { sorted.push(o.range(data, lists, dealt, k)) }
+    } else {
+        dealt = std.tasks.par_map_dynamic(ids, 1) { i => o.deal(lists, m, i) }
+        sorted = std.tasks.par_map_dynamic(ranges, 1) { k => o.range(data, lists, dealt, k) }
+    }
+    let batches: Vec<Batch> = []
+    for k in 0..sorted.len() {
+        let from: u64 = 0
+        while from < sorted[k].len() {
+            let to = std.num.min(from + size * 2, sorted[k].len())
+            batches.push(Batch { range: k, from, to })
+            from = to
+        }
+    }
+    bsv.queue.produce(batches.len(), workers, out, Writer { data, sorted, batches, print })?
+}
+
+/// Some records of a range.
+@derive(Copy)
+struct Batch { range: u64, from: u64, to: u64 }
+
+/// Makes the text of the batches.
+struct Writer { data: [u8], sorted: Vec<Vec<Entry>>, batches: Vec<Batch>, print: Printer }
+
+impl bsv.queue.Maker<State> for Writer {
+    fn begin(j: Writer) -> State { state_of() }
+    fn make(j: Writer, i: u64, mut s: State, mut out: std.bytes.Bytes) {
+        let b = j.batches[i]
+        let l = j.sorted[b.range]
+        let at = b.from
+        let seen: u8 = 0
+        while at < b.to {
+            let end = std.num.min(at + 16, b.to)
+            // The records are all over the input. Asking for some at once takes hardly longer than
+            // asking for one.
+            for k in at..end { seen ^= j.data[l[k].start] }
+            for k in at..end { j.print.push(j.data, l[k], mut s.x, mut out) }
+            at = end
+        }
+        s.x.base = seen.to_u64()
+    }
+}
+
+/// Writes records.
+@derive(Copy)
+struct Printer { c: bsv.rows.Recode, fields: u64 }
+
+@inline
+priv fn Printer.push(p: Printer, data: [u8], e: Entry, mut x: bsv.scan.Index, mut out: std.bytes.Bytes) {
+    let end = e.start + e.size.to_u64()
+    if p.c.same && e.len & QUOTED == 0 {
+        let from = out.len()
+        out.push_bytes(data[e.start..end])
+        p.c.s.finish(from, mut out)
+        return
+    }
+    x.fill(p.c.d, data[0..end], e.start, end, true)
+    p.c.push_row(data, x, bsv.rows.Row { start: e.start, first: 0, fields: p.fields }, mut out)
 }

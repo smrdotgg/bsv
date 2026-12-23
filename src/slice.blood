@@ -35,6 +35,81 @@ impl bsv.flow.Job<State> for Slice {
     fn keep(j: Slice, mut p: bsv.flow.Part) {}
 }
 
+/// Goes through chunks at the same time, for as long as there aren't more than `limit` records.
+/// Without `copy` they are only counted.
+struct Through {
+    count: bsv.count.Count
+    copy: Option<bsv.rewrite.Rewrite>
+    limit: u64
+    reached: view std.sync.Mutex<Reached>
+    full: std.sync.Atomic<bool>
+}
+
+/// How many records there were, and where the chunk starts that has more than are wanted, or one with
+/// the wrong number of fields.
+@derive(Copy)
+struct Reached { rows: u64, at: Option<u64> }
+
+impl bsv.flow.Job<bsv.scan.Index> for Through {
+    fn start(j: Through) {
+        j.reached.with { mut q => q = Reached { rows: 0, at: .None } }
+        j.full.store(false, .Relaxed)
+    }
+    fn state(j: Through) -> bsv.scan.Index { bsv.scan.Index.new() }
+    fn work(j: Through, mut s: bsv.scan.Index, data: [u8], c: bsv.flow.Chunk, mut p: bsv.flow.Part) -> bsv.flow.Done {
+        if j.full.load(.Relaxed) { return bsv.flow.Done { next: c.from, rows: 0, enough: true } }
+        let done = if j.copy is .Some(r) { r.work(mut s, data, c, mut p) } else { j.count.work(mut s, data, c, mut p) }
+        p.words.push(c.from)
+        p.words.push(done.rows)
+        p.words.push(if done.odd.is_some() { 1 } else { 0 })
+        bsv.flow.Done { odd: .None, enough: done.odd.is_some(), ..done }
+    }
+    fn keep(j: Through, mut p: bsv.flow.Part) {
+        if p.words.is_empty() { return }
+        let (from, rows, odd) = (p.words[0], p.words[1], p.words[2] != 0)
+        let over = j.reached.with { mut q =>
+            let over = odd || q.at.is_some() || q.rows + rows > j.limit
+            if !over { q.rows += rows } else if q.at.is_none() { q.at = .Some(from) }
+            over
+        }
+        if over {
+            p.clear()
+            j.full.store(true, .Relaxed)
+        }
+    }
+}
+
+/// Goes through up to `limit` records at the same time.
+priv fn through(t: bsv.text.Text, p: bsv.flow.Plan, move copy: Option<bsv.rewrite.Rewrite>, limit: u64) -> Reached needs { std.os.Libc, std.tasks.Tasks } fails { bsv.fault.Fault } {
+    let reached = std.sync.Mutex.new(Reached { rows: 0, at: .None })
+    let done = try { let _: bsv.flow.Outcome<bsv.scan.Index> = bsv.flow.run(t, p, Through { count: bsv.count.Count { d: t.d, fields: p.fields }, copy, limit, reached, full: std.sync.Atomic.new(false) })? }
+    let r = reached.into_inner()
+    done?
+    r
+}
+
+/// Where the record is that comes `n` records after the one at `from`. None if there aren't that many.
+priv fn record_at(t: bsv.text.Text, from: u64, n: u64, mut x: bsv.scan.Index) -> Option<u64> {
+    let data = t.data()
+    let at = bsv.scan.skip_newlines(data, from)
+    let left = n
+    while at < data.len() {
+        x.fill(t.d, data, at, std.num.min(at + (1 << 16), data.len()), true)
+        if left < x.rows {
+            let found = at
+            let i: u64 = 0
+            bsv.rows.each(t.d, data, x, 0) { r =>
+                if i == left { found = r.start }
+                i += 1
+            }
+            return .Some(found)
+        }
+        left -= x.rows
+        at = x.next
+    }
+    .None
+}
+
 /// The first record to write and the one after the last.
 priv fn range(a: bsv.args.Args) -> (u64, u64) fails { bsv.fault.Fault } {
     let start = a.number("--start")?
@@ -87,5 +162,36 @@ pub fn run(a: bsv.args.Args) needs { std.os.Libc, std.tasks.Tasks, std.sys.Env }
         stop = end - start
     }
     if stop == 0 { return }
-    let _: bsv.flow.Outcome<State> = bsv.flow.run(t, p, Slice { c: bsv.rows.Recode.new(t.d, s), fields: p.fields, start: skip, end: stop })?
+    let c = bsv.rows.Recode.new(t.d, s)
+    if t.whole {
+        // The records before the range, which can look like anything.
+        // One worker is done with a few of them before others have started.
+        let few = p.chunk / 64
+        let all = bsv.flow.Plan.new(t, bsv.text.Head { fields: [], next: p.from }, false).workers
+        if skip > few {
+            let r = through(t, bsv.flow.Plan { fields: 0, workers: all, out: -1, ..p }, .None, skip)?
+            let .Some(at) = r.at else {
+                // All of it is before the range, or the range starts right after.
+                return
+            }
+            p.from = at
+            p.before += r.rows
+            skip -= r.rows
+            stop -= r.rows
+        }
+        let .Some(at) = record_at(t, p.from, skip, mut x) else { return }
+        p.from = at
+        p.before += skip
+        stop -= skip
+        skip = 0
+        if stop > few {
+            let r = through(t, bsv.flow.Plan { workers: all, ..p }, .Some(bsv.rewrite.whole(c, p.fields)), stop)?
+            let .Some(at) = r.at else { return }
+            if r.rows == stop { return }
+            p.from = at
+            p.before += r.rows
+            stop -= r.rows
+        }
+    }
+    let _: bsv.flow.Outcome<State> = bsv.flow.run(t, p, Slice { c, fields: p.fields, start: skip, end: stop })?
 }

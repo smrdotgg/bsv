@@ -10,6 +10,9 @@ struct Rewrite {
     often: u64 = 0
 }
 
+/// All columns of records with `fields` fields.
+pub fn whole(c: bsv.rows.Recode, fields: u64) -> Rewrite { Rewrite { c, fields, columns: .None } }
+
 /// Puts columns that follow each other together.
 priv fn stretches(columns: Vec<u64>) -> Vec<(u64, u64)> {
     let out: Vec<(u64, u64)> = []

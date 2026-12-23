@@ -361,7 +361,8 @@ pub fn Index.fill(mut x: Index, d: Dialect, data: [u8], from: u64, to: u64, last
 
 /// Counts records from `from` on, the start of one, without writing down where anything is. Stops
 /// before `to`. Gives how many there are and where the next one starts. If any of them doesn't have
-/// `fields` fields, or quotes that aren't where they should be, that is 0 and `from`.
+/// `fields` fields, or quotes that aren't where they should be, that is 0 and `from`. With 0 for
+/// `fields` they can have any number.
 @overflow(wrap)
 pub fn count(d: Dialect, data: [u8], from: u64, to: u64, fields: u64) -> (u64, u64) {
     if !d.is_plain() { return (0, from) }
@@ -407,7 +408,7 @@ pub fn count(d: Dialect, data: [u8], from: u64, to: u64, fields: u64) -> (u64, u
         k += seps.popcount()
         at += 64
     }
-    if wrong != 0 || rows == 0 { return (0, from) }
+    if (wrong != 0 && fields != 0) || rows == 0 { return (0, from) }
     (rows, skip_newlines(data, end))
 }
 

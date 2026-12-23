@@ -142,7 +142,7 @@ What differs:
 - `stats` with an index gives the same digits as without. With xsv the last digits can depend on the number of cores.
 - `sort -o` writes the file after it has read the input, so sorting a file in place works. xsv's source does the same, but its released program for Linux empties the file.
 - It acts like the program xsv released in 2018. One built with a newer Rust, as Homebrew's is, writes `-0` where that writes `0`, and puts numbers in another order when some are NaN.
-- `--version` says it is bsv.
+- `--version` says it is bsv, unless you call it `xsv`.
 - Where xsv crashes, bsv doesn't.
 
 ## How it works

@@ -30,7 +30,8 @@ jobs:
           curl -fsSL https://raw.githubusercontent.com/${{ github.repository }}/main/install.sh | sh
           ln -s bsv ~/.local/bin/xsv
           export PATH="$HOME/.local/bin:$PATH"
-          xsv --version | grep 'like xsv'
+          bsv --version | grep 'like xsv'
+          [ "$(xsv --version)" = 0.13.0 ]
           [ "$(printf 'x,y\nb,1\na,2\n' | xsv sort | xsv select y | tr -d '\n')" = y21 ]
 
   distro:

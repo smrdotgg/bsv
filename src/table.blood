@@ -1,0 +1,292 @@
+/// A table of records by the value they are compared by, for `join`.
+///
+/// Each chunk of the input gives a batch of entries, dealt out by hash. Then every share of the
+/// table can be made on its own. A slot says where its record is, so a lookup only goes to memory
+/// for the slot and for the record, and lookups are done for many records at the same time.
+namespace bsv.table
+
+/// A record and its value. The value is in `a` and `b` if it has up to 16 bytes. Otherwise `a` is
+/// its hash and `b` is where it is.
+///
+/// This is also what a slot of the table has. One for several records has [[MANY]] in `from`, with
+/// where they are in the list of places, and `size` is how many.
+@derive(Copy)
+pub struct Entry { a: u64, b: u64, pub from: u64, pub size: u32, len: u32 }
+
+/// Where a record is.
+@derive(Copy)
+pub struct Place { pub from: u64, pub size: u32 }
+
+/// Marks a place in the text of a batch and not in the input. Bits 40 to 61 are the batch.
+pub const OWN: u64 = 1 << 63
+const MANY: u64 = 1 << 62
+const BATCH: u64 = 40
+const FREE: Entry = Entry { a: 0, b: 0, from: 0, size: 0, len: 0xffff_ffff }
+/// How many shares a large table has.
+const SHARES: u64 = 256
+
+/// The records of a chunk.
+pub struct Batch {
+    entries: Vec<Entry>
+    /// Where the entries of each share start, once they are dealt out.
+    starts: Vec<u32>
+    pub text: std.bytes.Bytes
+}
+
+pub fn Batch.new() -> Batch { Batch { entries: [], starts: [], text: std.bytes.Bytes.new() } }
+
+pub fn Batch.clear(mut b: Batch) {
+    b.entries.clear()
+    b.starts.clear()
+    b.text.clear()
+}
+
+struct Share { slots: buf<Entry>, size: u64, rows: Vec<Place>, base: u64 }
+
+pub struct Table { shares: Vec<Share>, batches: Vec<Batch>, pub slots: u64 }
+
+@inline(always)
+priv fn hash(a: u64, b: u64, len: u64) -> u64 {
+    let w = (a ^ 0x2d35_8dcc_aa6c_78a5).mul_wide(b ^ 0x8bb8_4b93_962e_acc9 ^ len)
+    w.hi ^ w.lo
+}
+
+@inline(always)
+priv fn Entry.hash(e: Entry) -> u64 { hash(e.a, if e.len > 16 { 0 } else { e.b }, e.len.to_u64()) }
+
+@inline(always)
+priv fn share_of(h: u64, shares: u64) -> u64 { (h >> 56) & (shares - 1) }
+
+@inline(always) @overflow(wrap)
+priv fn slot_of(h: u64, size: u64) -> u64 { (h << 8).mul_wide(size).hi }
+
+/// Adds a record at `from` whose value is `d[at..at + len]`.
+@inline
+pub fn Batch.add(mut b: Batch, d: [u8], at: u64, len: u64, from: u64, size: u64) {
+    if len > 16 {
+        let place = b.text.len() | OWN
+        b.text.push_bytes(d[at..at + len])
+        b.entries.push(Entry { a: std.hash.wyhash(d[at..at + len], 0), b: place, from, size: size.to_u32(), len: len.to_u32() })
+        return
+    }
+    let (x, y) = bsv.keys.words(d, at, len)
+    b.entries.push(Entry { a: x, b: y, from, size: size.to_u32(), len: len.to_u32() })
+}
+
+/// Puts the entries of each share together. They stay in order otherwise.
+@overflow(wrap)
+pub fn Batch.deal(mut b: Batch, shares: u64) {
+    let n = b.entries.len()
+    let starts: Vec<u32> = Vec.filled(shares + 1, 0u32)
+    if shares == 1 {
+        starts[1] = n.to_u32()
+        b.starts = starts
+        return
+    }
+    for e in b.entries { starts[share_of(e.hash(), shares) + 1] += 1 }
+    for i in 0..shares { starts[i + 1] += starts[i] }
+    let next = starts.clone()
+    let dealt: Vec<Entry> = Vec.filled(n, FREE)
+    for e in b.entries {
+        let s = share_of(e.hash(), shares)
+        dealt[next[s].to_u64()] = e
+        next[s] += 1
+    }
+    b.entries = dealt
+    b.starts = starts
+}
+
+/// How many shares a table of `chunks` chunks should have.
+pub fn shares_for(chunks: u64) -> u64 { if chunks > 1 { SHARES } else { 1 } }
+
+/// Makes a table of batches that were dealt out to `shares` shares, with that many workers or fewer.
+pub fn build(move batches: Vec<Batch>, shares: u64, workers: u64) -> Table needs { std.tasks.Tasks } {
+    let ids: Vec<u64> = Vec.from_fn(shares) { i => i }
+    let all: Vec<Share> = []
+    if workers == 1 || shares == 1 {
+        for i in ids { all.push(share(batches, i)) }
+    } else { all = std.tasks.par_map_dynamic(ids, 1) { i => share(batches, i) } }
+    let slots: u64 = 0
+    for i in 0..all.len() {
+        all[i].base = slots
+        slots += all[i].size
+    }
+    Table { shares: all, batches, slots }
+}
+
+/// Text of up to `len` bytes that isn't in the input.
+@inline
+priv fn text_at(batches: Vec<Batch>, place: u64, len: u64) -> [u8] from { batches } {
+    let at = place & ((1 << BATCH) - 1)
+    batches[(place & ~(OWN | MANY)) >> BATCH].text.view_range(at, at + len)
+}
+
+@overflow(wrap)
+priv fn share(batches: Vec<Batch>, which: u64) -> Share {
+    let n: u64 = 0
+    for b in batches { if !b.starts.is_empty() { n += (b.starts[which + 1] - b.starts[which]).to_u64() } }
+    let size = n + n / 2 + 1
+    let slots = std.buf.filled<Entry>(size, FREE)
+    let spots: Vec<u32> = Vec.with_capacity(n)
+    let again = false
+    for k in 0..batches.len() {
+        if batches[k].starts.is_empty() { continue }
+        for q in batches[k].starts[which].to_u64()..batches[k].starts[which + 1].to_u64() {
+            let e = batches[k].entries[q]
+            let long = e.len > 16
+            if long { e.b |= k << BATCH }
+            let i = slot_of(e.hash(), size)
+            loop {
+                let s = slots[i]
+                if s.len == FREE.len {
+                    if e.from & OWN != 0 { e.from |= k << BATCH }
+                    slots[i] = e
+                    break
+                }
+                if s.a == e.a && s.len == e.len && (if long { std.bytes.eq(text_at(batches, s.b, e.len.to_u64()), text_at(batches, e.b, e.len.to_u64())) } else { s.b == e.b }) {
+                    again = true
+                    break
+                }
+                i += 1
+                if i == size { i = 0 }
+            }
+            spots.push(i.to_u32())
+        }
+    }
+    let rows: Vec<Place> = []
+    if again {
+        let next = std.buf.filled<u32>(size, 0)
+        for i in spots { next[i.to_u64()] += 1 }
+        let sum: u64 = 0
+        for i in 0..size {
+            let count = next[i]
+            if count < 2 { continue }
+            slots[i].from = MANY | sum
+            slots[i].size = count
+            next[i] = sum.to_u32()
+            sum += count.to_u64()
+        }
+        rows = Vec.filled(sum, Place { from: 0, size: 0 })
+        let at: u64 = 0
+        for k in 0..batches.len() {
+            if batches[k].starts.is_empty() { continue }
+            for q in batches[k].starts[which].to_u64()..batches[k].starts[which + 1].to_u64() {
+                let i = spots[at].to_u64()
+                at += 1
+                if slots[i].from & (OWN | MANY) != MANY { continue }
+                let e = batches[k].entries[q]
+                rows[next[i].to_u64()] = Place { from: if e.from & OWN != 0 { e.from | k << BATCH } else { e.from }, size: e.size }
+                next[i] += 1
+            }
+        }
+    }
+    Share { slots, size, rows, base: 0 }
+}
+
+/// A value to look for.
+@derive(Copy)
+struct Want { a: u64, b: u64, hash: u64, at: u64, len: u32 }
+
+/// What there is for a value.
+@derive(Copy)
+pub struct Found {
+    /// How many records.
+    pub count: u32
+    share: u32
+    /// Its only record, or where its records are in the list.
+    pub place: Place
+    slot: u64
+}
+
+/// Values to look for at the same time.
+pub struct Search {
+    wants: Vec<Want>
+    pub found: Vec<Found>
+    spots: Vec<u64>
+    /// What was read ahead. Nothing uses it, but it makes sure that memory is on its way.
+    ahead: Vec<u64>
+    /// Values that aren't in the input like that.
+    pub text: std.bytes.Bytes
+}
+
+pub fn Search.new() -> Search { Search { wants: [], found: [], spots: [], ahead: [], text: std.bytes.Bytes.new() } }
+
+pub fn Search.clear(mut s: Search) {
+    s.wants.clear()
+    s.found.clear()
+    s.spots.clear()
+    s.ahead.clear()
+    s.text.clear()
+}
+
+/// Adds the value `d[at..at + len]`, which is in the input.
+@inline
+pub fn Search.add(mut s: Search, d: [u8], at: u64, len: u64) { s.wants.push(want(d, at, len, 0)) }
+
+/// Adds the value that is in `text` from `at` on.
+pub fn Search.add_own(mut s: Search, at: u64) {
+    let w = want(s.text.view_of(), at, s.text.len() - at, OWN)
+    s.wants.push(w)
+}
+
+@inline
+priv fn want(d: [u8], at: u64, len: u64, own: u64) -> Want {
+    if len > 16 {
+        let a = std.hash.wyhash(d[at..at + len], 0)
+        return Want { a, b: 0, hash: hash(a, 0, len), at: at | own, len: len.to_u32() }
+    }
+    let (a, b) = bsv.keys.words(d, at, len)
+    Want { a, b, hash: hash(a, b, len), at: 0, len: len.to_u32() }
+}
+
+/// Looks for all values. `data` is the input they are in, and `other` the one with the records.
+@overflow(wrap)
+pub fn Table.find(t: Table, data: [u8], other: [u8], mut s: Search) {
+    let shares = t.shares.len()
+    // These loops are short, so that the processor waits for many of them at once.
+    for w in s.wants {
+        let k = share_of(w.hash, shares)
+        let i = slot_of(w.hash, t.shares[k].size)
+        s.spots.push(i)
+        s.ahead.push(t.shares[k].slots[i].a)
+    }
+    for q in 0..s.wants.len() {
+        let w = s.wants[q]
+        let k = share_of(w.hash, shares)
+        let size = t.shares[k].size
+        let i = s.spots[q]
+        let f = Found { count: 0, share: k.to_u32(), place: Place { from: 0, size: 0 }, slot: 0 }
+        loop {
+            let e = t.shares[k].slots[i]
+            if e.len == FREE.len { break }
+            if e.a == w.a && e.len == w.len && (if w.len > 16 { std.bytes.eq(text_at(t.batches, e.b, w.len.to_u64()), if w.at & OWN != 0 { s.text.view_range(w.at ^ OWN, (w.at ^ OWN) + w.len.to_u64()) } else { data[w.at..w.at + w.len.to_u64()] }) } else { e.b == w.b }) {
+                f.slot = i
+                f.place = Place { from: e.from, size: e.size }
+                f.count = if e.from & (OWN | MANY) == MANY { e.size } else { 1 }
+                break
+            }
+            i += 1
+            if i == size { i = 0 }
+        }
+        s.found.push(f)
+    }
+    let sum: u64 = 0
+    for f in s.found {
+        if f.count == 1 && f.place.from & OWN == 0 && f.place.size > 0 {
+            sum += other[f.place.from].to_u64() + other[f.place.from + f.place.size.to_u64() - 1].to_u64()
+        }
+    }
+    s.ahead.push(sum)
+}
+
+/// The number of the slot a value was found in, out of all that the table has.
+@inline
+pub fn Table.slot(t: Table, f: Found) -> u64 { t.shares[f.share.to_u64()].base + f.slot }
+
+/// Record `i` of those found. `other` is the input they are in.
+@inline
+pub fn Table.record(t: Table, other: [u8], f: Found, i: u64) -> [u8] from { t, other } {
+    let p = if f.count == 1 { f.place } else { t.shares[f.share.to_u64()].rows[(f.place.from ^ MANY) + i] }
+    let n = p.size.to_u64()
+    if p.from & OWN != 0 { text_at(t.batches, p.from, n) } else { other[p.from..p.from + n] }
+}

@@ -1,43 +1,11 @@
 /// `join`: records of two inputs next to each other, where they have the same values.
 ///
-/// The second input is read first. Its records get a number for the value they have, and those with
-/// the same one form a list. Then the first input goes past that.
+/// The second input is read first, into a [[bsv.table.Table]]. Then the first input goes past that.
 namespace bsv.join
 
 /// How a value has to be to count as the same.
 @derive(Copy)
 struct How { fold: bool, nulls: bool }
-
-/// The records of the second input.
-struct Table {
-    keys: bsv.keys.Keys
-    /// For each value: its first and last record.
-    first: Vec<u64>
-    last: Vec<u64>
-    /// For each record: the next one with the same value, or [[END]].
-    next: Vec<u64>
-    /// Where each record is, in the input or in `text`.
-    from: Vec<u64>
-    size: Vec<u32>
-    /// Records that have to be written in another way than they were.
-    text: std.bytes.Bytes
-}
-
-const END: u64 = 0xffff_ffff_ffff_ffff
-/// Marks a place in [[Table]]'s own text.
-const OWN: u64 = 1 << 63
-
-priv fn Table.new() -> Table {
-    Table { keys: bsv.keys.Keys.new(), first: [], last: [], next: [], from: [], size: [], text: std.bytes.Bytes.new() }
-}
-
-/// A record as it is written, without its end.
-@inline
-priv fn Table.record(t: Table, data: [u8], i: u64) -> [u8] from { t, data } {
-    let from = t.from[i]
-    let size = t.size[i].to_u64()
-    if from & OWN != 0 { t.text.view_range(from ^ OWN, (from ^ OWN) + size) } else { data[from..from + size] }
-}
 
 /// The first letter of what a letter is in lower case.
 priv fn lower(c: u32) -> u32 {
@@ -87,68 +55,63 @@ priv fn push_key(d: bsv.scan.Dialect, data: [u8], x: bsv.scan.Index, r: bsv.rows
     whole
 }
 
+/// Which column to compare by if its values are likely fine as they are in the input.
+priv fn plain_column(columns: Vec<u64>, how: How) -> Option<u64> { if columns.len() == 1 && !how.fold { .Some(columns[0]) } else { .None } }
+
+/// Whether a field is compared as it is, without quotes to take away or white space around it.
+@inline
+priv fn is_plain(d: bsv.scan.Dialect, data: [u8], a: u64, b: u64) -> bool {
+    a < b && data[a] != d.quote && data[a] > ' ' && data[a] < 0x80 && data[b - 1] > ' ' && data[b - 1] < 0x80
+}
+
 /// Reads the second input.
 struct Build {
     c: bsv.rows.Recode
     fields: u64
     columns: Vec<u64>
     how: How
-    table: view std.sync.Mutex<Table>
+    shares: u64
+    batches: view std.sync.Mutex<Vec<bsv.table.Batch>>
 }
 
-struct State { x: bsv.scan.Index, room: std.bytes.Bytes, key: std.bytes.Bytes }
+struct State { x: bsv.scan.Index, room: std.bytes.Bytes, key: std.bytes.Bytes, search: bsv.table.Search }
 
-priv fn state_of() -> State { State { x: bsv.scan.Index.new(), room: std.bytes.Bytes.new(), key: std.bytes.Bytes.new() } }
+priv fn state_of() -> State { State { x: bsv.scan.Index.new(), room: std.bytes.Bytes.new(), key: std.bytes.Bytes.new(), search: bsv.table.Search.new() } }
 
 impl bsv.flow.Job<State> for Build {
-    fn start(j: Build) { j.table.with { mut t => t = Table.new() } }
+    fn start(j: Build) { j.batches.with { mut t => t.clear() } }
     fn state(j: Build) -> State { state_of() }
-    // The part's text has the keys, and any records that don't stay as they are.
     fn work(j: Build, mut s: State, data: [u8], c: bsv.flow.Chunk, mut p: bsv.flow.Part) -> bsv.flow.Done {
-        bsv.flow.windows(j.c.d, j.fields, data, c, mut s.x) { x =>
-            bsv.rows.each(j.c.d, data, x, j.fields) { r =>
-                let at = p.out.len()
-                let whole = push_key(j.c.d, data, x, r, j.columns, j.how, mut s.room, mut p.out)
-                p.words.push(at)
-                p.words.push(if whole || j.how.nulls { p.out.len() } else { END })
-                if j.c.same && !x.quotes {
-                    p.words.push(r.start)
-                    p.words.push(r.span(x, r.fields - 1).1 - r.start)
-                } else {
-                    let from = p.out.len()
-                    j.c.push_fields(data, x, r, mut p.out)
-                    p.words.push(from | OWN)
-                    p.words.push(p.out.len() - from)
+        let plain = plain_column(j.columns, j.how)
+        let done = bsv.flow.windows(j.c.d, j.fields, data, c, mut s.x) { x =>
+            for i in 0..x.rows {
+                let r = x.row(data, i, j.fields)
+                let (a, b) = if plain is .Some(k) { r.span(x, k) } else { (0u64, 0u64) }
+                let easy = is_plain(j.c.d, data, a, b)
+                if !easy {
+                    s.key.clear()
+                    if !push_key(j.c.d, data, x, r, j.columns, j.how, mut s.room, mut s.key) && !j.how.nulls { continue }
                 }
+                let from = r.start
+                let size = r.span(x, r.fields - 1).1 - from
+                if !j.c.same || x.quotes {
+                    // It may have to be written in another way.
+                    let at = p.batch.text.len()
+                    j.c.push_fields(data, x, r, mut p.batch.text)
+                    if j.c.same && std.bytes.eq(p.batch.text.view_range(at, p.batch.text.len()), data[from..from + size]) { p.batch.text.truncate(at) } else {
+                        from = at | bsv.table.OWN
+                        size = p.batch.text.len() - at
+                    }
+                }
+                if easy { p.batch.add(data, a, b - a, from, size) } else { p.batch.add(s.key.view_of(), 0, s.key.len(), from, size) }
             }
         }
+        p.batch.deal(j.shares)
+        done
     }
     fn keep(j: Build, mut p: bsv.flow.Part) {
-        let words = std.mem.take(mut p.words)
-        let out = std.mem.take(mut p.out)
-        j.table.with { mut t =>
-            for i in 0..words.len() / 4 {
-                let row = t.next.len()
-                t.next.push(END)
-                let (from, to, at, size) = (words[i * 4], words[i * 4 + 1], words[i * 4 + 2], words[i * 4 + 3])
-                if at & OWN != 0 {
-                    t.from.push(t.text.len() | OWN)
-                    t.text.push_bytes(out.view_range(at ^ OWN, (at ^ OWN) + size))
-                } else { t.from.push(at) }
-                t.size.push(size.to_u32())
-                if to == END { continue }
-                let id = t.keys.id(out.view_of(), from, to - from)
-                if id == t.first.len() {
-                    t.first.push(row)
-                    t.last.push(row)
-                } else {
-                    t.next[t.last[id]] = row
-                    t.last[id] = row
-                }
-            }
-        }
-        p.words = words
-        p.out = out
+        let batch = Option.Some(std.mem.replace(mut p.batch, bsv.table.Batch.new()))
+        j.batches.with { mut t => if batch.take() is .Some(b) { t.push(b) } }
     }
 }
 
@@ -163,15 +126,35 @@ struct Probe {
     columns: Vec<u64>
     how: How
     kind: Kind
-    table: Table
+    table: bsv.table.Table
     /// The text of the second input.
     data: [u8]
     /// How many commas stand for a missing record.
     gap: u64
-    /// The values that came up, by number.
+    /// The values that came up, by slot.
     hits: view std.sync.Mutex<Vec<bool>>
     /// Stop after the first record.
     once: bool
+}
+
+/// Looks for the values of all records of `x`.
+priv fn look(d: bsv.scan.Dialect, data: [u8], x: bsv.scan.Index, fields: u64, columns: Vec<u64>, how: How, t: bsv.table.Table, other: [u8], mut room: std.bytes.Bytes, mut s: bsv.table.Search) {
+    s.clear()
+    let plain = plain_column(columns, how)
+    for i in 0..x.rows {
+        let r = x.row(data, i, fields)
+        if plain is .Some(k) {
+            let (a, b) = r.span(x, k)
+            if is_plain(d, data, a, b) {
+                s.add(data, a, b - a)
+                continue
+            }
+        }
+        let at = s.text.len()
+        let _ = push_key(d, data, x, r, columns, how, mut room, mut s.text)
+        s.add_own(at)
+    }
+    t.find(data, other, mut s)
 }
 
 impl bsv.flow.Job<State> for Probe {
@@ -179,54 +162,71 @@ impl bsv.flow.Job<State> for Probe {
     fn work(j: Probe, mut s: State, data: [u8], c: bsv.flow.Chunk, mut p: bsv.flow.Part) -> bsv.flow.Done {
         let rows: u64 = 0
         let done = bsv.flow.windows(j.c.d, j.fields, data, c, mut s.x) { x =>
-            bsv.rows.each(j.c.d, data, x, j.fields) { r =>
-                rows += 1
-                if !j.once || rows == 1 { j.match_row(data, x, r, mut s.room, mut s.key, mut p) }
+            if !j.once || rows == 0 {
+                look(j.c.d, data, x, j.fields, j.columns, j.how, j.table, j.data, mut s.room, mut s.search)
+                for i in 0..if j.once { 1 } else { x.rows } { j.write(data, x, x.row(data, i, j.fields), s.search.found[i], mut p) }
             }
+            rows += x.rows
         }
         if j.once && rows > 0 { bsv.flow.Done { next: done.next, rows: 1, enough: true } } else { done }
     }
     fn keep(j: Probe, mut p: bsv.flow.Part) {
         if j.kind != .Full { return }
         let words = std.mem.take(mut p.words)
-        j.hits.with { mut h => for id in words { h[id] = true } }
+        j.hits.with { mut h => for i in words { h[i] = true } }
         p.words = words
     }
 }
 
 /// Appends one record of the first input with each that goes with it.
-priv fn Probe.match_row(j: Probe, data: [u8], x: bsv.scan.Index, r: bsv.rows.Row, mut room: std.bytes.Bytes, mut key: std.bytes.Bytes, mut p: bsv.flow.Part) {
-    if j.kind == .Cross {
-        for i in 0..j.table.next.len() { j.pair(data, x, r, .Some(i), mut p.out) }
+@inline
+priv fn Probe.write(j: Probe, data: [u8], x: bsv.scan.Index, r: bsv.rows.Row, f: bsv.table.Found, mut p: bsv.flow.Part) {
+    if f.count == 0 {
+        if j.kind == .Inner || j.kind == .Cross { return }
+        if j.kind == .Right {
+            for _ in 0..j.gap { p.out.push_byte(',') }
+            j.c.push_fields(data, x, r, mut p.out)
+        } else {
+            j.c.push_fields(data, x, r, mut p.out)
+            for _ in 0..j.gap { p.out.push_byte(',') }
+        }
+        p.out.push_byte('\n')
         return
     }
-    key.clear()
-    let _ = push_key(j.c.d, data, x, r, j.columns, j.how, mut room, mut key)
-    if j.table.keys.find(key.view_of(), 0, key.len()) is .Some(id) {
-        if j.kind == .Full { p.words.push(id) }
-        let i = j.table.first[id]
-        while i != END {
-            j.pair(data, x, r, .Some(i), mut p.out)
-            i = j.table.next[i]
+    if j.kind == .Full { p.words.push(j.table.slot(f)) }
+    for i in 0..f.count.to_u64() {
+        let other = j.table.record(j.data, f, i)
+        if j.kind == .Right {
+            p.out.push_bytes(other)
+            p.out.push_byte(',')
+            j.c.push_fields(data, x, r, mut p.out)
+        } else {
+            j.c.push_fields(data, x, r, mut p.out)
+            p.out.push_byte(',')
+            p.out.push_bytes(other)
         }
-    } else if j.kind != .Inner { j.pair(data, x, r, .None, mut p.out) }
+        p.out.push_byte('\n')
+    }
 }
 
-@inline
-priv fn Probe.pair(j: Probe, data: [u8], x: bsv.scan.Index, r: bsv.rows.Row, other: Option<u64>, mut out: std.bytes.Bytes) {
-    if j.kind != .Right {
-        j.c.push_fields(data, x, r, mut out)
-        out.push_byte(',')
+/// Goes through the second input again, for the records that nothing went with.
+struct Rest { c: bsv.rows.Recode, fields: u64, columns: Vec<u64>, how: How, table: bsv.table.Table, seen: Vec<bool>, gap: u64 }
+
+impl bsv.flow.Job<State> for Rest {
+    fn state(j: Rest) -> State { state_of() }
+    fn work(j: Rest, mut s: State, data: [u8], c: bsv.flow.Chunk, mut p: bsv.flow.Part) -> bsv.flow.Done {
+        bsv.flow.windows(j.c.d, j.fields, data, c, mut s.x) { x =>
+            look(j.c.d, data, x, j.fields, j.columns, j.how, j.table, data, mut s.room, mut s.search)
+            for i in 0..x.rows {
+                let f = s.search.found[i]
+                if f.count > 0 && j.seen[j.table.slot(f)] { continue }
+                for _ in 0..j.gap { p.out.push_byte(',') }
+                j.c.push_fields(data, x, x.row(data, i, j.fields), mut p.out)
+                p.out.push_byte('\n')
+            }
+        }
     }
-    match other {
-        .Some(i) => out.push_bytes(j.table.record(j.data, i))
-        .None => for _ in 1..j.gap { out.push_byte(',') }
-    }
-    if j.kind == .Right {
-        out.push_byte(',')
-        j.c.push_fields(data, x, r, mut out)
-    }
-    out.push_byte('\n')
+    fn keep(j: Rest, mut p: bsv.flow.Part) {}
 }
 
 /// Opens an input that has to be a file.
@@ -279,20 +279,26 @@ pub fn run(a: bsv.args.Args) needs { std.os.Libc, std.tasks.Tasks, std.sys.Env }
 /// Matches the records of `t1` with those of `t2`.
 priv fn match_all(t1: bsv.text.Text, h1: bsv.text.Head, one: Vec<u64>, t2: bsv.text.Text, h2: bsv.text.Head, two: Vec<u64>, how: How, kind: Kind, bare: bool, out: i32) needs { std.os.Libc, std.tasks.Tasks, std.sys.Env } fails { bsv.fault.Fault } {
     let s = bsv.field.Style {}
-    let table = std.sync.Mutex.new(Table.new())
+    let batches = std.sync.Mutex.new(Vec<bsv.table.Batch>.new())
+    let columns: Vec<u64> = if kind == .Cross { [] } else { two.clone() }
+    let shares: u64 = 1
+    let workers: u64 = 1
     let built = try {
         if !h2.fields.is_empty() {
             let p = bsv.flow.Plan { out: -1, ..bsv.flow.Plan.new(t2, h2, bare) }
-            let _: bsv.flow.Outcome<State> = bsv.flow.run(t2, p, Build { c: bsv.rows.Recode.new(t2.d, s), fields: p.fields, columns: if kind == .Cross { [] } else { two.clone() }, how, table })?
+            shares = if kind == .Cross { 1 } else { bsv.table.shares_for(t2.data().len() / p.chunk + 1) }
+            workers = p.workers
+            let _: bsv.flow.Outcome<State> = bsv.flow.run(t2, p, Build { c: bsv.rows.Recode.new(t2.d, s), fields: p.fields, columns: columns.clone(), how, shares, batches })?
         }
     }
-    let rows = table.into_inner()
+    let table = bsv.table.build(move batches.into_inner(), shares, workers)
     let trouble: Option<bsv.fault.Fault> = match built { .Ok(_) => .None, .Err(e) => .Some(e) }
     let bad = trouble.is_some()
     // Without values to compare, the second input is only read once there is a record to go with it.
     if kind != .Cross && trouble is .Some(e) { return fail e.clone() }
-    let hits = std.sync.Mutex.new(Vec.filled(rows.first.len(), false))
-    let j = Probe { c: bsv.rows.Recode.new(t1.d, s), fields: h1.fields.len(), columns: one.clone(), how, kind, table: rows, data: t2.data(), gap: h2.fields.len(), hits, once: bad }
+    let hits = std.sync.Mutex.new(Vec.filled(if kind == .Full { table.slots } else { 0 }, false))
+    let first: Vec<u64> = if kind == .Cross { [] } else { one.clone() }
+    let j = Probe { c: bsv.rows.Recode.new(t1.d, s), fields: h1.fields.len(), columns: first, how, kind, table, data: t2.data(), gap: std.num.max(h2.fields.len(), 1), hits, once: bad }
     let done = try {
         if !h1.fields.is_empty() {
             let p = bsv.flow.Plan { out, ..bsv.flow.Plan.new(t1, h1, bare) }
@@ -301,40 +307,11 @@ priv fn match_all(t1: bsv.text.Text, h1: bsv.text.Head, one: Vec<u64>, t2: bsv.t
             o.rows
         } else { 0 }
     }
-    if done is .Ok(_) && kind == .Full {
-        let seen = j.hits.with { mut h => std.mem.take(mut h) }
-        done = try {
-            rest(j, seen, h1.fields.len(), out)?
-            0
-        }
-    }
-    let _ = hits.into_inner()
+    let seen = hits.into_inner()
     let rows = done?
+    if kind == .Full && !h2.fields.is_empty() {
+        let p = bsv.flow.Plan { out, ..bsv.flow.Plan.new(t2, h2, bare) }
+        let _: bsv.flow.Outcome<State> = bsv.flow.run(t2, p, Rest { c: bsv.rows.Recode.new(t2.d, s), fields: p.fields, columns, how, table: j.table, seen, gap: std.num.max(h1.fields.len(), 1) })?
+    }
     if rows > 0 && trouble is .Some(e) { return fail e.clone() }
-}
-
-/// Writes the records of the second input that nothing went with.
-priv fn rest(j: Probe, seen: Vec<bool>, gap: u64, out: i32) needs { std.os.Libc } fails { bsv.fault.Fault } {
-    let t = j.table
-    let used: Vec<bool> = Vec.filled(t.next.len(), false)
-    for id in 0..seen.len() {
-        if !seen[id] { continue }
-        let i = t.first[id]
-        while i != END {
-            used[i] = true
-            i = t.next[i]
-        }
-    }
-    let b = std.bytes.Bytes.new()
-    for i in 0..used.len() {
-        if used[i] { continue }
-        for _ in 0..std.num.max(gap, 1) { b.push_byte(',') }
-        b.push_bytes(t.record(j.data, i))
-        b.push_byte('\n')
-        if b.len() > 1 << 17 {
-            bsv.run.write(out, b.view_of())?
-            b.clear()
-        }
-    }
-    bsv.run.write(out, b.view_of())?
 }

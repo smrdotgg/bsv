@@ -85,6 +85,8 @@ pub struct Part {
     pub lanes: Vec<bsv.stats.Lane>
     /// What to write where, for a command that writes many files.
     pub pieces: Vec<Piece>
+    /// The records, for `join`.
+    pub batch: bsv.table.Batch
 }
 
 /// Text for a file: `text`, and then `from..to` of the part's `out`.
@@ -99,7 +101,7 @@ pub struct Piece {
     pub dirs: bool
 }
 
-pub fn Part.new() -> Part { Part { out: std.bytes.Bytes.new(), from: 0, to: 0, words: [], count: 0, lanes: [], pieces: [] } }
+pub fn Part.new() -> Part { Part { out: std.bytes.Bytes.new(), from: 0, to: 0, words: [], count: 0, lanes: [], pieces: [], batch: bsv.table.Batch.new() } }
 
 pub fn Part.clear(mut p: Part) {
     p.out.clear()
@@ -108,6 +110,7 @@ pub fn Part.clear(mut p: Part) {
     p.words.clear()
     p.count = 0
     p.pieces.clear()
+    p.batch.clear()
     for i in 0..p.lanes.len() { p.lanes[i].clear() }
 }
 

@@ -304,6 +304,10 @@ def tame(args, result, opts, env):
         # The released program makes the output before it reads the input. Its own source, and bsv,
         # do that afterwards, so that a file can be sorted in place.
         return code, out, err, {k: v for k, v in files.items() if v or k.startswith("in.csv")}
+    if args[0] == "partition" and code == 1 and b"os error" in err:
+        # A file that can't be made stops xsv at its first record. bsv gathers the records first, so
+        # the other files have more in them. Some systems spell the reason differently.
+        return code, out, err.replace(b"Filename", b"File name"), sorted(k for k in files if k.startswith("in.csv"))
     if args[0] == "frequency":
         limit = next((int(args[i + 1]) for i, a in enumerate(args[:-1]) if a in ("-l", "--limit") and args[i + 1].isdigit()), 10)
 

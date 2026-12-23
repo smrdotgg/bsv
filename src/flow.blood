@@ -69,7 +69,7 @@ pub trait Job<S> {
     fn state(j: Self) -> S from {}
     /// Goes through the records of a chunk. This has to give the same whenever it is done again.
     fn work(j: Self, mut s: S, data: [u8], c: Chunk, mut p: Part) -> Done
-    /// Gets each part, in order, once its output is written.
+    /// Gets each part, in order, before its output is written.
     fn keep(j: Self, mut p: Part)
 }
 
@@ -360,12 +360,10 @@ priv fn settle<S, J: Job<S> + std.Shareable>(t: bsv.text.Text, p: Plan, c: Crew,
             f.done = if start < f.chunk.to { j.work(mut s, t.data(), f.chunk, mut f.part) } else { Done { next: start, rows: 0 } }
         }
         let fault: Option<bsv.fault.Fault> = .None
+        j.keep(mut f.part)
         if p.out >= 0 && !f.part.out.is_empty() && try { std.os.write_raw_all(p.out, f.part.out.view_of())? } is .Err(e) { fault = .Some(bsv.fault.os(e)) }
         if p.out >= 0 && f.part.to > f.part.from && try { std.os.write_raw_all(p.out, t.data()[f.part.from..f.part.to])? } is .Err(e) { fault = .Some(bsv.fault.os(e)) }
-        if fault.is_none() {
-            j.keep(mut f.part)
-            if try { f.part.deliver()? } is .Err(e) { fault = .Some(e) }
-        }
+        if fault.is_none() && try { f.part.deliver()? } is .Err(e) { fault = .Some(e) }
         if fault.is_none() && f.done.odd is .Some(o) {
             let line = 1 + lines + if t.whole { std.bytes.count_byte(t.data()[t.start..o.at], '\n') } else { f.lines }
             let at = f.chunk.base + o.at - if t.whole { t.start_of_file() } else { 0 }

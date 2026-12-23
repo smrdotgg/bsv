@@ -9,6 +9,8 @@ struct Flatten {
     separator: std.bytes.Bytes
     /// Whether every record can be lined up on its own.
     apart: bool
+    /// Whether there was a record already.
+    any: std.sync.Atomic<bool>
 }
 
 struct State { x: bsv.scan.Index, tabs: bsv.tabs.Tabs, line: std.bytes.Bytes, room: std.bytes.Bytes, any: bool }
@@ -18,9 +20,11 @@ priv fn state_of(least: u64, gap: u64) -> State {
 }
 
 impl bsv.flow.Job<State> for Flatten {
+    fn start(j: Flatten) { j.any.store(false, .Relaxed) }
     fn state(j: Flatten) -> State { state_of(2, 2) }
     fn work(j: Flatten, mut s: State, data: [u8], c: bsv.flow.Chunk, mut p: bsv.flow.Part) -> bsv.flow.Done {
-        if c.first { s.any = false } else if j.apart { s.any = true }
+        // Records that are lined up on their own all start with the separator. `keep` takes the first one away.
+        if j.apart { s.any = true } else if c.first { s.any = false }
         let done = bsv.flow.windows(j.d, j.names.len(), data, c, mut s.x) { x =>
             bsv.rows.each(j.d, data, x, j.names.len()) { r =>
                 s.line.clear()
@@ -44,7 +48,11 @@ impl bsv.flow.Job<State> for Flatten {
         }
         done
     }
-    fn keep(j: Flatten, mut p: bsv.flow.Part) {}
+    fn keep(j: Flatten, mut p: bsv.flow.Part) {
+        if !j.apart || p.out.is_empty() || j.any.load(.Relaxed) { return }
+        p.out.consume(j.separator.len() + 1)
+        j.any.store(true, .Relaxed)
+    }
 }
 
 priv fn Flatten.separate(j: Flatten, mut out: std.bytes.Bytes) {
@@ -65,7 +73,7 @@ pub fn flatten(a: bsv.args.Args) needs { std.os.Libc, std.tasks.Tasks, std.sys.E
     let apart = !separator.is_empty() && !separator.view_of().any { c => c == '\t' || c == '\n' }
     let p = bsv.flow.Plan.new(t, h, bare)
     if !apart { p.workers = 1 }
-    let done: bsv.flow.Outcome<State> = bsv.flow.run(t, p, Flatten { d: t.d, names, most, separator, apart })?
+    let done: bsv.flow.Outcome<State> = bsv.flow.run(t, p, Flatten { d: t.d, names, most, separator, apart, any: std.sync.Atomic.new(false) })?
     let rest = std.bytes.Bytes.new()
     if !apart { done.states[0].tabs.flush(mut rest) }
     bsv.run.write(1, rest.view_of())?

@@ -16,15 +16,33 @@ priv struct Wrong { why: str, at: Span, also: Option<Span> }
 @derive(Copy, Eq)
 priv enum Last { Nothing, Flags, Anchor, Repeated, Thing }
 
+/// How far an alternative and the ones before it are.
+@derive(Copy)
+priv struct Place {
+    /// How many things it has, and how many of those are flags.
+    things: u64 = 0
+    flags: u64 = 0
+    /// Whether it does nothing at all so far.
+    empty: bool = true
+    /// The same without the last thing.
+    before: bool = true
+    /// Where it starts in the output, with the `|`.
+    start: u64
+    /// How many come before it, and whether one of those does nothing.
+    others: u64 = 0
+    hole: bool = false
+}
+
 priv struct Group {
     at: Span
     /// Where it starts in the output.
     out: u64
     spaced: bool
-    captures: bool
     /// How [[Reader]] had these before the group.
-    empty: bool
-    choice: bool
+    here: Place
+    hollow: bool
+    leak: std.bytes.Bytes
+    captures: bool
 }
 
 priv struct Reader {
@@ -38,14 +56,18 @@ priv struct Reader {
     from: u64
     groups: Vec<Group>
     names: Vec<(str, Span)>
-    /// Whether this alternative does nothing at all so far.
-    empty: bool
-    /// Whether there are others.
-    choice: bool
+    here: Place
     /// Mistakes that only count if the syntax has none: first a property that doesn't exist, and
     /// then an alternative that does nothing.
     unknown: Option<Wrong>
     hollow: bool
+    /// The same without the last thing.
+    solid: bool
+    /// The flags set so far in this group. If it captures they still count after it, which is an
+    /// oddity of the version of the regex library that xsv has.
+    leak: std.bytes.Bytes
+    /// Those that still have to be written, after any repetition of the group they come from.
+    late: std.bytes.Bytes
 }
 
 /// Something that is one thing in or outside a class.
@@ -134,7 +156,26 @@ priv fn Reader.push_letter(mut r: Reader, c: u32) {
 priv fn Reader.begin(mut r: Reader, what: Last) {
     r.last = what
     r.from = r.out.len()
-    if what != .Flags { r.empty = false }
+    r.here.things += 1
+    r.here.before = r.here.empty
+    r.solid = !r.hollow
+    if what == .Flags { r.here.flags += 1 } else { r.here.empty = false }
+}
+
+/// Ends an alternative. False if it is as if it wasn't there, which is so for one that only has
+/// flags. Those still count for what comes after.
+priv fn Reader.end(mut r: Reader) -> bool {
+    if r.here.things == 1 && r.here.flags == 1 { return false }
+    if r.here.empty { r.here.hole = true }
+    r.here.others += 1
+    true
+}
+
+/// Ends the last alternative. True if all of them together do nothing.
+priv fn Reader.end_all(mut r: Reader) -> bool {
+    if !r.end() && r.here.others > 0 { r.out.truncate(r.here.start) }
+    if r.here.others > 1 && r.here.hole { r.hollow = true }
+    r.here.others == 0 || (r.here.others == 1 && r.here.hole)
 }
 
 priv fn Reader.read(mut r: Reader) fails { Wrong } {
@@ -142,21 +183,31 @@ priv fn Reader.read(mut r: Reader) fails { Wrong } {
         r.skip_space()
         if r.over() { break }
         let c = r.char()
+        if !r.late.is_empty() && c != '?' && c != '*' && c != '+' && c != '{' {
+            r.out.push_bytes(r.late.view_of())
+            r.late.clear()
+        }
         if c == '(' { r.open()? } else if c == ')' {
             let .Ok(g) = try { r.groups.pop()? } else { return fail wrong("unopened group", r.at, r.at + 1) }
+            let empty = r.end_all()
             r.out.push_byte(')')
-            if r.empty && r.choice { r.hollow = true }
-            r.empty = g.empty && r.empty && !g.captures
-            r.choice = g.choice
+            r.here = Place { things: g.here.things + 1, before: g.here.empty, empty: g.here.empty && empty, ..g.here }
+            r.solid = !g.hollow
+            let flags = std.mem.replace(mut r.leak, g.leak.clone())
+            if g.captures {
+                r.leak.push_bytes(flags.view_of())
+                r.late.push_bytes(flags.view_of())
+            }
             r.spaced = g.spaced
             r.last = .Thing
             r.from = g.out
             r.at += 1
         } else if c == '|' {
-            r.out.push_byte('|')
-            if r.empty { r.hollow = true }
-            r.empty = true
-            r.choice = true
+            if r.end() {
+                r.here.start = r.out.len()
+                r.out.push_byte('|')
+            }
+            r.here = Place { start: r.here.start, others: r.here.others, hole: r.here.hole }
             r.last = .Nothing
             r.at += 1
         } else if c == '[' {
@@ -173,8 +224,7 @@ priv fn Reader.read(mut r: Reader) fails { Wrong } {
         } else if c == '\\' {
             let from = r.out.len()
             let a = r.escape()?
-            r.empty = false
-            r.last = if a is .Anchor { .. } { .Anchor } else { .Thing }
+            r.begin(if a is .Anchor { .. } { .Anchor } else { .Thing })
             r.from = from
             if a is .Letter { c, .. } { r.push_letter(c) }
         } else {
@@ -187,7 +237,7 @@ priv fn Reader.read(mut r: Reader) fails { Wrong } {
         let at = r.groups[r.groups.len() - 1].at
         return fail wrong("unclosed group", at.from, at.to)
     }
-    if r.empty && r.choice { r.hollow = true }
+    let _ = r.end_all()
     if r.unknown.take() is .Some(w) { return fail w }
 }
 
@@ -196,7 +246,10 @@ priv fn Reader.repeat(mut r: Reader, least: u64, most: Option<u64>) {
     let what = r.last
     r.last = .Repeated
     if what == .Flags { return }
-    if least == 0 && most != .Some(0) { r.empty = false }
+    if most != .Some(least) { r.here.empty = false } else if least == 0 {
+        r.here.empty = r.here.before
+        r.hollow = !r.solid
+    }
     if what == .Anchor {
         // It is true or it isn't, however often that is asked.
         if least == 0 {
@@ -254,7 +307,7 @@ priv fn Reader.decimal(mut r: Reader) -> u64 fails { Wrong } {
 
 priv fn Reader.open(mut r: Reader) fails { Wrong } {
     let start = r.at
-    let g = Group { at: Span { from: start, to: start + 1 }, out: r.out.len(), spaced: r.spaced, captures: true, empty: r.empty, choice: r.choice }
+    let g = Group { at: Span { from: start, to: start + 1 }, out: r.out.len(), spaced: r.spaced, here: r.here, hollow: r.hollow, leak: r.leak.clone(), captures: true }
     r.at += 1
     r.skip_space()
     for p in ["?=", "?!", "?<=", "?<!"] {
@@ -269,7 +322,10 @@ priv fn Reader.open(mut r: Reader) fails { Wrong } {
         if ends {
             if !any { return fail wrong("repetition operator missing expression", inner, inner) }
             r.begin(.Flags)
-            if !flags.is_empty() { r.out.push_str("(?$flags)") }
+            if !flags.is_empty() {
+                r.out.push_str("(?$flags)")
+                r.leak.push_str("(?$flags)")
+            }
             r.spaced = spaced
             return
         }
@@ -287,8 +343,8 @@ priv fn Reader.open(mut r: Reader) fails { Wrong } {
 /// Starts over inside a group.
 priv fn Reader.enter(mut r: Reader) {
     r.last = .Nothing
-    r.empty = true
-    r.choice = false
+    r.here = Place { start: r.out.len() }
+    r.leak.clear()
 }
 
 /// The name of a group, which only has to be a good one.
@@ -550,7 +606,7 @@ pub fn plain(pattern: str) -> str fails { bsv.fault.Fault } {
         text.push(c)
         i += n
     }
-    let r = Reader { text, at: 0, out: std.bytes.Bytes.new(), spaced: false, last: .Nothing, from: 0, groups: [], names: [], empty: true, choice: false, unknown: .None, hollow: false }
+    let r = Reader { text, at: 0, out: std.bytes.Bytes.new(), spaced: false, last: .Nothing, from: 0, groups: [], names: [], here: Place { start: 0 }, unknown: .None, hollow: false, solid: true, leak: std.bytes.Bytes.new(), late: std.bytes.Bytes.new() }
     if try { r.read()? } is .Err(w) { return fail show(pattern, w) }
     if r.hollow { return fail framed("alternations cannot currently contain empty sub-expressions") }
     bsv.fault.text_of(r.out.view_of())

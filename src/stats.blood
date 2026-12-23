@@ -33,13 +33,16 @@ pub struct Lane {
     /// The first and last text there is.
     first: std.bytes.Bytes
     last: std.bytes.Bytes
+    /// How those start, as numbers.
+    first_head: u64
+    last_head: u64
     any: bool
 }
 
 priv fn Lane.new() -> Lane {
     Lane {
         kinds: 0, numbers: [], padded: [], wholes: 0, sum: 0, least: std.i64.MAX, most: std.i64.MIN, low: 1.0 / 0.0, high: -1.0 / 0.0
-        shortest: std.u64.MAX, longest: 0, first: std.bytes.Bytes.new(), last: std.bytes.Bytes.new(), any: false
+        shortest: std.u64.MAX, longest: 0, first: std.bytes.Bytes.new(), last: std.bytes.Bytes.new(), first_head: 0, last_head: 0, any: false
     }
 }
 
@@ -60,10 +63,9 @@ pub fn Lane.clear(mut l: Lane) {
     l.any = false
 }
 
-/// Takes the next value.
+/// Takes the next value, `d[from..from + n]`. `ascii` says that all of the text is.
 @inline @overflow(wrap)
-priv fn Lane.add(mut l: Lane, text: [u8], nulls: bool) {
-    let n = text.len()
+priv fn Lane.add(mut l: Lane, d: [u8], from: u64, n: u64, nulls: bool, ascii: bool) {
     if n < l.shortest { l.shortest = n }
     if n > l.longest { l.longest = n }
     if n == 0 {
@@ -71,18 +73,26 @@ priv fn Lane.add(mut l: Lane, text: [u8], nulls: bool) {
         if nulls && l.kinds < TEXT { l.padded.push(0.0) }
         return
     }
-    if !l.any || std.bytes.cmp(text, l.first.view_of()) == .Less {
-        l.first.clear()
-        l.first.push_bytes(text)
+    let text = d[from..from + n]
+    let head = bsv.keys.words(d, from, std.num.min(n, 8)).0.swap_bytes()
+    if head <= l.first_head || !l.any {
+        if !l.any || head < l.first_head || std.bytes.cmp(text, l.first.view_of()) == .Less {
+            l.first.clear()
+            l.first.push_bytes(text)
+            l.first_head = head
+        }
     }
-    if !l.any || std.bytes.cmp(text, l.last.view_of()) == .Greater {
-        l.last.clear()
-        l.last.push_bytes(text)
+    if head >= l.last_head || !l.any {
+        if !l.any || head > l.last_head || std.bytes.cmp(text, l.last.view_of()) == .Greater {
+            l.last.clear()
+            l.last.push_bytes(text)
+            l.last_head = head
+        }
     }
     l.any = true
     if l.kinds >= TEXT {
         // Only that it isn't even text could still matter.
-        if l.kinds < UNKNOWN && !bsv.field.is_utf8(text) { l.kinds |= UNKNOWN }
+        if !ascii && l.kinds < UNKNOWN && !bsv.field.is_utf8(text) { l.kinds |= UNKNOWN }
         return
     }
     let x = 0.0f64
@@ -102,7 +112,7 @@ priv fn Lane.add(mut l: Lane, text: [u8], nulls: bool) {
             l.kinds |= REAL
         }
         .None => {
-            l.kinds |= if bsv.field.is_utf8(text) { TEXT } else { UNKNOWN }
+            l.kinds |= if ascii || bsv.field.is_utf8(text) { TEXT } else { UNKNOWN }
             return
         }
     }
@@ -133,7 +143,8 @@ struct Total {
     size: u64
     mean: f64
     variance: f64
-    values: Vec<f64>
+    /// The numbers of each chunk, for the median.
+    values: Vec<Vec<f64>>
 }
 
 priv fn Total.new() -> Total {
@@ -143,9 +154,9 @@ priv fn Total.new() -> Total {
     }
 }
 
-/// Adds up a chunk.
+/// Adds up a chunk, but for the mean and the variance. True if there is something for those.
 @overflow(wrap)
-priv fn Total.take(mut t: Total, l: Lane, nulls: bool, median: bool) {
+priv fn Total.take(mut t: Total, l: Lane) -> bool {
     if l.shortest < t.shortest { t.shortest = l.shortest }
     if l.longest > t.longest { t.longest = l.longest }
     if l.any {
@@ -181,13 +192,13 @@ priv fn Total.take(mut t: Total, l: Lane, nulls: bool, median: bool) {
             }
             t.numbers += xs.len()
         }
-        t.spread(if nulls { l.padded[..] } else { xs })
-        if median { for x in xs { t.values.push(x) } }
     }
+    let numbers = t.kinds < TEXT
     t.kinds |= l.kinds
+    numbers
 }
 
-/// The mean and the variance, by Welford's method.
+/// The mean and the variance with some more numbers, by Welford's method.
 priv fn Total.spread(mut t: Total, xs: [f64]) {
     let mean = t.mean
     let variance = t.variance
@@ -204,6 +215,63 @@ priv fn Total.spread(mut t: Total, xs: [f64]) {
     t.size += xs.len()
 }
 
+/// The same for some columns at once. Each number needs the result of the one before, so the time
+/// goes into waiting, and other columns can go along.
+priv fn spread_all(mut t: Vec<Total>, lanes: Vec<Lane>, columns: Vec<u64>, nulls: bool) {
+    let at: u64 = 0
+    while at < columns.len() {
+        let ids: Vec<u64> = columns[at..std.num.min(at + 8, columns.len())].to_vec()
+        at += 8
+        let n = std.u64.MAX
+        for k in ids { n = std.num.min(n, if nulls { lanes[k].padded.len() } else { lanes[k].numbers.len() }) }
+        let columns_of: Vec<f64> = Vec.filled(n * 8, 0.0)
+        for i in 0..ids.len() {
+            let xs: [f64] = if nulls { lanes[ids[i]].padded[..] } else { lanes[ids[i]].numbers[..] }
+            for r in 0..n { columns_of[r * 8 + i] = xs[r] }
+        }
+        let means: [f64; 8] = [0.0; 8]
+        let variances: [f64; 8] = [0.0; 8]
+        let sizes: [f64; 8] = [0.0; 8]
+        for i in 0..ids.len() {
+            means[i] = t[ids[i]].mean
+            variances[i] = t[ids[i]].variance
+            sizes[i] = t[ids[i]].size.to_f64()
+        }
+        let mean = std.simd.f64x4.load_slice(means[..], 0)
+        let mean_b = std.simd.f64x4.load_slice(means[..], 4)
+        let variance = std.simd.f64x4.load_slice(variances[..], 0)
+        let variance_b = std.simd.f64x4.load_slice(variances[..], 4)
+        let size = std.simd.f64x4.load_slice(sizes[..], 0)
+        let size_b = std.simd.f64x4.load_slice(sizes[..], 4)
+        let one = std.simd.f64x4.splat(1.0)
+        for r in 0..n {
+            let x = std.simd.f64x4.load_slice(columns_of[..], r * 8)
+            let x_b = std.simd.f64x4.load_slice(columns_of[..], r * 8 + 4)
+            let d = x - mean
+            let d_b = x_b - mean_b
+            let q = variance * size
+            let q_b = variance_b * size_b
+            size = size + one
+            size_b = size_b + one
+            mean = mean + d / size
+            mean_b = mean_b + d_b / size_b
+            variance = (q + d * (x - mean)) / size
+            variance_b = (q_b + d_b * (x_b - mean_b)) / size_b
+        }
+        std.simd.f64x4.store_slice(mean, mut means[..], 0)
+        std.simd.f64x4.store_slice(mean_b, mut means[..], 4)
+        std.simd.f64x4.store_slice(variance, mut variances[..], 0)
+        std.simd.f64x4.store_slice(variance_b, mut variances[..], 4)
+        for i in 0..ids.len() {
+            let k = ids[i]
+            t[k].mean = means[i]
+            t[k].variance = variances[i]
+            t[k].size += n
+            t[k].spread(if nulls { lanes[k].padded[n..] } else { lanes[k].numbers[n..] })
+        }
+    }
+}
+
 struct Stats {
     d: bsv.scan.Dialect
     fields: u64
@@ -215,35 +283,55 @@ struct Stats {
     totals: view std.sync.Mutex<Vec<Total>>
 }
 
-struct State { x: bsv.scan.Index, room: std.bytes.Bytes, tables: Vec<bsv.frequency.Counts> }
+struct State { x: bsv.scan.Index, room: std.bytes.Bytes, tallies: Vec<bsv.tally.Tally> }
 
 impl bsv.flow.Job<State> for Stats {
     fn start(j: Stats) { j.totals.with { mut t => for i in 0..t.len() { t[i] = Total.new() } } }
     fn state(j: Stats) -> State {
-        State { x: bsv.scan.Index.new(), room: std.bytes.Bytes.new(), tables: if j.count { Vec.from_fn(j.columns.len()) { _ => bsv.frequency.Counts.new() } } else { [] } }
+        State { x: bsv.scan.Index.new(), room: std.bytes.Bytes.new(), tallies: if j.count { Vec.from_fn(j.columns.len()) { _ => bsv.tally.Tally.new() } } else { [] } }
     }
     fn work(j: Stats, mut s: State, data: [u8], c: bsv.flow.Chunk, mut p: bsv.flow.Part) -> bsv.flow.Done {
         while p.lanes.len() < j.columns.len() { p.lanes.push(Lane.new()) }
         bsv.flow.windows(j.d, j.fields, data, c, mut s.x) { x =>
+            let ascii = std.bytes.is_ascii(data[x.base..x.next])
             for i in 0..j.columns.len() {
                 bsv.rows.column(data, x, j.fields, j.columns[i]) { a, b =>
-                    let text = if x.quotes { bsv.field.text(j.d, data[a..b], mut s.room) } else { data[a..b] }
-                    p.lanes[i].add(text, j.nulls)
-                    if j.count { s.tables[i].add(text, 0, text.len()) }
+                    if !x.quotes || a == b || data[a] != j.d.quote {
+                        p.lanes[i].add(data, a, b - a, j.nulls, ascii)
+                        if j.count { s.tallies[i].add(data, a, b - a) }
+                    } else {
+                        let text = bsv.field.text(j.d, data[a..b], mut s.room)
+                        p.lanes[i].add(text, 0, text.len(), j.nulls, ascii)
+                        if j.count { s.tallies[i].add(text, 0, text.len()) }
+                    }
                 }
             }
         }
     }
     fn keep(j: Stats, mut p: bsv.flow.Part) {
         let lanes = std.mem.take(mut p.lanes)
-        j.totals.with { mut t => for i in 0..std.num.min(lanes.len(), t.len()) { t[i].take(lanes[i], j.nulls, j.median) } }
+        let some = j.totals.with { mut t =>
+            let some: Vec<u64> = []
+            for i in 0..std.num.min(lanes.len(), t.len()) { if t[i].take(lanes[i]) { some.push(i) } }
+            spread_all(mut t, lanes, some, j.nulls)
+            some
+        }
+        if j.median {
+            for i in some {
+                let numbers = Option.Some(std.mem.take(mut lanes[i].numbers))
+                j.totals.with { mut t => if numbers.take() is .Some(n) { t[i].values.push(n) } }
+            }
+        }
         p.lanes = lanes
     }
 }
 
-/// The value in the middle, or between the two there. The values change places.
-priv fn middle(mut v: Vec<f64>) -> Option<f64> {
-    let n = v.len()
+/// The value in the middle, or between the two there.
+priv fn middle(all: Vec<Vec<f64>>) -> Option<f64> {
+    let n: u64 = 0
+    for l in all { n += l.len() }
+    let v: Vec<f64> = Vec.with_capacity(n)
+    for l in all { for x in l { v.push(x) } }
     if n == 0 { return .None }
     let odd = false
     for x in v { if x != x { odd = true } }
@@ -295,19 +383,27 @@ priv fn pick(mut v: Vec<f64>, k: u64) {
     }
 }
 
+/// How many different values a share of a column has, and those that come up more than once.
+struct Found { distinct: u64, more: bsv.tally.Values }
+
+priv fn find(v: bsv.tally.Values) -> Found {
+    let more = bsv.tally.Values.new()
+    for e in v.items { if e.count > 1 { more.pick(v, e) } }
+    Found { distinct: v.items.len(), more }
+}
+
 /// The value that comes up most, the way xsv finds it: it goes through all values in order, and one
 /// that comes up as often as the best so far makes it forget that one.
-priv fn mode(c: bsv.frequency.Counts) -> Option<u64> {
-    let more: Vec<u64> = []
-    for i in 0..c.counts.len() { if c.counts[i] > 1 { more.push(i) } }
-    more.sort_unstable_by { a, b => c.keys.compare(a, b) }
-    let best: Option<u64> = .None
+priv fn mode(v: bsv.tally.Values) -> Option<bsv.tally.Item> {
+    let more = v.items.clone()
+    more.sort_unstable_by { a, b => v.compare(a, b) }
+    let best: Option<bsv.tally.Item> = .None
     let times: u64 = 1
-    for i in more {
-        if c.counts[i] > times {
-            best = .Some(i)
-            times = c.counts[i]
-        } else if c.counts[i] == times {
+    for e in more {
+        if e.count > times {
+            best = .Some(e)
+            times = e.count
+        } else if e.count == times {
             best = .None
             times = 1
         }
@@ -318,7 +414,7 @@ priv fn mode(c: bsv.frequency.Counts) -> Option<u64> {
 priv fn lossy(b: std.bytes.Bytes) -> std.bytes.Bytes { std.bytes.Bytes.from_vec(std.bytes.of_str(bsv.fault.text_of(b.view_of()))) }
 
 /// Appends the record of a column, after its name.
-priv fn Total.show(mut t: Total, table: Option<bsv.frequency.Counts>, median: bool, with_mode: bool, distinct: bool, mut out: std.bytes.Bytes) {
+priv fn Total.show(t: Total, found: Found, median: bool, with_mode: bool, distinct: bool, mut out: std.bytes.Bytes) {
     let s = bsv.field.Style {}
     let real = t.kinds < TEXT && t.kinds & REAL != 0
     let whole = !real && t.kinds < TEXT && t.kinds & WHOLE != 0
@@ -353,21 +449,19 @@ priv fn Total.show(mut t: Total, table: Option<bsv.frequency.Counts>, median: bo
     } else { out.push_byte(',') }
     if median {
         out.push_byte(',')
-        if middle(mut t.values) is .Some(x) { bsv.number.push(x, mut out) }
+        if middle(t.values) is .Some(x) { bsv.number.push(x, mut out) }
     }
-    if table is .Some(c) {
-        if with_mode {
-            out.push_byte(',')
-            if mode(c) is .Some(i) {
-                let b = std.bytes.Bytes.new()
-                c.keys.push_to(i, mut b)
-                s.push(lossy(b).view_of(), mut out)
-            } else { out.push_str("N/A") }
-        }
-        if distinct {
-            out.push_byte(',')
-            out.push_u64(c.keys.len())
-        }
+    if with_mode {
+        out.push_byte(',')
+        if mode(found.more) is .Some(e) {
+            let b = std.bytes.Bytes.new()
+            found.more.push_to(e, mut b)
+            s.push(lossy(b).view_of(), mut out)
+        } else { out.push_str("N/A") }
+    }
+    if distinct {
+        out.push_byte(',')
+        out.push_u64(found.distinct)
     }
     out.push_byte('\n')
 }
@@ -390,13 +484,18 @@ pub fn run(a: bsv.args.Args) needs { std.os.Libc, std.tasks.Tasks, std.sys.Env }
     let chosen = columns.of(h.fields, !bare)?
     let count = with_mode || distinct
     let totals = std.sync.Mutex.new(Vec.from_fn(chosen.len()) { _ => Total.new() })
-    let tables: Vec<bsv.frequency.Counts> = Vec.from_fn(if count { chosen.len() } else { 0 }) { _ => bsv.frequency.Counts.new() }
+    let tallies: Vec<Vec<bsv.tally.Tally>> = []
+    let workers: u64 = 1
     let done = try {
         if !h.fields.is_empty() {
             let p = bsv.flow.Plan { exact: count, ..bsv.flow.Plan.new(t, h, bare) }
             if jobs > 0 { p.workers = std.num.min(p.workers, jobs) }
+            workers = p.workers
             let o: bsv.flow.Outcome<State> = bsv.flow.run(t, p, Stats { d: t.d, fields: p.fields, columns: chosen.clone(), nulls: a.has("--nulls"), median, count, totals })?
-            for s in o.states { for i in 0..s.tables.len() { tables[i].merge(s.tables[i]) } }
+            if count {
+                let states = o.states
+                for i in 0..states.len() { tallies.push(std.mem.take(mut states[i].tallies)) }
+            }
         }
     }
     let sums = totals.into_inner()
@@ -407,10 +506,38 @@ pub fn run(a: bsv.args.Args) needs { std.os.Libc, std.tasks.Tasks, std.sys.Env }
     if with_mode { b.push_str(",mode") }
     if distinct { b.push_str(",cardinality") }
     b.push_byte('\n')
+    let found: Vec<Found> = Vec.from_fn(chosen.len()) { _ => Found { distinct: 0, more: bsv.tally.Values.new() } }
+    if !tallies.is_empty() {
+        let shares = bsv.tally.shares(tallies, chosen.len())
+        let parts: Vec<Found> = []
+        if workers == 1 {
+            for s in shares { parts.push(find(bsv.tally.total(tallies, s))) }
+        } else { parts = std.tasks.par_map_dynamic(shares, 1) { s => find(bsv.tally.total(tallies, s)) } }
+        for i in 0..shares.len() {
+            found[shares[i].column].distinct += parts[i].distinct
+            found[shares[i].column].more.absorb(parts[i].more)
+        }
+    }
     let s = bsv.field.Style {}
-    for i in 0..chosen.len() {
-        if a.has("--no-headers") { b.push_u64(i) } else { s.push(h.fields[chosen[i]].view_of(), mut b) }
-        sums[i].show(if count { .Some(std.mem.replace(mut tables[i], bsv.frequency.Counts.new())) } else { .None }, median, with_mode, distinct, mut b)
+    let ids: Vec<u64> = Vec.from_fn(chosen.len()) { i => i }
+    let names: Vec<std.bytes.Bytes> = []
+    for i in ids {
+        let name = std.bytes.Bytes.new()
+        if a.has("--no-headers") { name.push_u64(i) } else { s.push(h.fields[chosen[i]].view_of(), mut name) }
+        names.push(name)
+    }
+    if workers == 1 || !(median || count) {
+        for i in ids { b.push_bytes(sums[i].line(names[i], found[i], median, with_mode, distinct).view_of()) }
+    } else {
+        let lines = std.tasks.par_map_dynamic(ids, 1) { i => sums[i].line(names[i], found[i], median, with_mode, distinct) }
+        for l in lines { b.push_bytes(l.view_of()) }
     }
     bsv.run.write(out, b.view_of())?
+}
+
+/// The record of a column.
+priv fn Total.line(t: Total, name: std.bytes.Bytes, found: Found, median: bool, with_mode: bool, distinct: bool) -> std.bytes.Bytes {
+    let b = name.clone()
+    t.show(found, median, with_mode, distinct, mut b)
+    b
 }

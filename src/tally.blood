@@ -1,0 +1,261 @@
+/// Counting how often each value comes up, with several workers.
+///
+/// A worker counts in a table that fits in its cache. When that is full, everything in it is dealt
+/// out to a few hundred parts by hash, and it starts over. In the end each part has all there is
+/// about its values, so the parts can be added up at the same time.
+namespace bsv.tally
+
+/// A value of up to 16 bytes and its count, or none if the count is 0. Of a longer value `a` is the
+/// hash and `b` where it is among the long ones.
+@derive(Copy)
+pub struct Item { priv a: u64, priv b: u64, pub count: u64, priv len: u32 }
+
+const EMPTY: Item = Item { a: 0, b: 0, count: 0, len: 0 }
+
+/// What one worker counted of one column.
+pub struct Tally {
+    priv slots: buf<Item>
+    /// The slot of a value is this many of the first bits of its hash.
+    priv bits: u64
+    priv used: u64
+    priv long: std.bytes.Bytes
+    priv parts: Vec<Values>
+}
+
+/// Values and their counts.
+pub struct Values { pub items: Vec<Item>, priv long: std.bytes.Bytes }
+
+const FIRST: u64 = 8
+/// A table never has more slots than this many bits can tell apart.
+const LAST: u64 = 15
+const PARTS: u64 = 256
+
+pub fn Tally.new() -> Tally { Tally { slots: std.buf.filled<Item>(1 << FIRST, EMPTY), bits: FIRST, used: 0, long: std.bytes.Bytes.new(), parts: [] } }
+
+pub fn Values.new() -> Values { Values { items: [], long: std.bytes.Bytes.new() } }
+
+@inline(always)
+priv fn mix(a: u64, b: u64) -> u64 {
+    let w = a.mul_wide(b)
+    w.hi ^ w.lo
+}
+
+@inline(always)
+priv fn hash(a: u64, b: u64, len: u64) -> u64 { mix(a ^ 0x2d35_8dcc_aa6c_78a5, b ^ 0x8bb8_4b93_962e_acc9 ^ len) }
+
+@inline(always)
+priv fn Item.hash(e: Item) -> u64 { hash(e.a, if e.len > 16 { 0 } else { e.b }, e.len.to_u64()) }
+
+/// Counts the value `d[from..from + len]`.
+@inline @overflow(wrap)
+pub fn Tally.add(mut t: Tally, d: [u8], from: u64, len: u64) {
+    if len > 16 { return t.add_long(d[from..from + len]) }
+    let (a, b) = bsv.keys.words(d, from, len)
+    let n = len.to_u32()
+    let mask = (1u64 << t.bits) - 1
+    let i = hash(a, b, len) >> (64 - t.bits)
+    loop {
+        let s = t.slots[i]
+        if s.a == a && s.b == b && s.len == n && s.count != 0 {
+            t.slots[i].count = s.count + 1
+            return
+        }
+        if s.count == 0 { return t.start(i, Item { a, b, count: 1, len: n }) }
+        i = (i + 1) & mask
+    }
+}
+
+@inline(never) @overflow(wrap)
+priv fn Tally.add_long(mut t: Tally, key: [u8]) {
+    let a = std.hash.wyhash(key, 0)
+    let n = key.len().to_u32()
+    let mask = (1u64 << t.bits) - 1
+    let i = hash(a, 0, key.len()) >> (64 - t.bits)
+    loop {
+        let s = t.slots[i]
+        if s.count == 0 {
+            let b = t.long.len()
+            t.long.push_bytes(key)
+            return t.start(i, Item { a, b, count: 1, len: n })
+        }
+        if s.a == a && s.len == n && std.bytes.eq(t.long.view_range(s.b, s.b + key.len()), key) {
+            t.slots[i].count = s.count + 1
+            return
+        }
+        i = (i + 1) & mask
+    }
+}
+
+/// Puts a new value in a free slot, and makes room if half of them are taken.
+@inline(never)
+priv fn Tally.start(mut t: Tally, i: u64, e: Item) {
+    t.slots[i] = e
+    t.used += 1
+    if t.used * 2 < 1 << t.bits { return }
+    if t.bits < LAST { t.grow() } else { t.deal() }
+}
+
+@overflow(wrap)
+priv fn Tally.grow(mut t: Tally) {
+    let bits = std.num.min(t.bits + 2, LAST)
+    let more = std.buf.filled<Item>(1 << bits, EMPTY)
+    let mask = (1u64 << bits) - 1
+    for k in 0..1 << t.bits {
+        let e = t.slots[k]
+        if e.count == 0 { continue }
+        let i = e.hash() >> (64 - bits)
+        while more[i].count != 0 { i = (i + 1) & mask }
+        more[i] = e
+    }
+    t.slots = more
+    t.bits = bits
+}
+
+/// Deals all values out to the parts. They come by in the order of the parts.
+priv fn Tally.deal(mut t: Tally) {
+    if t.parts.is_empty() { t.parts = Vec.from_fn(PARTS) { _ => Values.new() } }
+    for k in 0..1 << t.bits {
+        let e = t.slots[k]
+        if e.count != 0 { t.parts[e.hash() >> 56].take(e, t.long) }
+    }
+    t.slots.fill(EMPTY)
+    t.used = 0
+    t.long.clear()
+}
+
+/// Appends a value, given where it is if it is long.
+@inline
+priv fn Values.take(mut v: Values, e: Item, long: std.bytes.Bytes) {
+    if e.len > 16 {
+        let at = v.long.len()
+        v.long.push_bytes(long.view_range(e.b, e.b + e.len.to_u64()))
+        v.items.push(Item { b: at, ..e })
+    } else { v.items.push(e) }
+}
+
+/// Appends all that is in another one.
+pub fn Values.absorb(mut v: Values, other: Values) {
+    let at = v.long.len()
+    v.long.push_bytes(other.long.view_of())
+    for e in other.items { v.items.push(if e.len > 16 { Item { b: e.b + at, ..e } } else { e }) }
+}
+
+/// Appends some of the values of another one.
+pub fn Values.pick(mut v: Values, other: Values, e: Item) { v.take(e, other.long) }
+
+/// Appends what a value says.
+pub fn Values.push_to(v: Values, e: Item, mut out: std.bytes.Bytes) {
+    let n = e.len.to_u64()
+    if n > 16 {
+        out.push_bytes(v.long.view_range(e.b, e.b + n))
+        return
+    }
+    let at = out.len()
+    out.push_u64_le(e.a)
+    out.push_u64_le(e.b)
+    out.truncate(at + n)
+}
+
+/// Which of two values comes first, going by their bytes.
+pub fn Values.compare(v: Values, x: Item, y: Item) -> std.Ordering {
+    if x.len <= 16 && y.len <= 16 {
+        let (p, q) = (x.a.swap_bytes(), y.a.swap_bytes())
+        if p != q { return if p < q { .Less } else { .Greater } }
+        let (r, s) = (x.b.swap_bytes(), y.b.swap_bytes())
+        if r != s { return if r < s { .Less } else { .Greater } }
+        return x.len.cmp(y.len)
+    }
+    let one = std.bytes.Bytes.new()
+    let other = std.bytes.Bytes.new()
+    v.push_to(x, mut one)
+    v.push_to(y, mut other)
+    std.bytes.cmp(one.view_of(), other.view_of())
+}
+
+/// Some values of a column: those of one part, or all of them.
+@derive(Copy)
+pub struct Share { pub column: u64, priv part: Option<u64> }
+
+/// How to divide the columns, of which each worker has a tally.
+pub fn shares(all: Vec<Vec<Tally>>, columns: u64) -> Vec<Share> {
+    let out: Vec<Share> = []
+    for k in 0..columns {
+        let dealt = false
+        for one in all { if !one[k].parts.is_empty() { dealt = true } }
+        if dealt { for p in 0..PARTS { out.push(Share { column: k, part: .Some(p) }) } } else { out.push(Share { column: k, part: .None }) }
+    }
+    out
+}
+
+/// Adds up what the workers have of a share.
+@overflow(wrap)
+pub fn total(all: Vec<Vec<Tally>>, s: Share) -> Values {
+    let most: u64 = 0
+    for one in all {
+        let t = one[s.column]
+        if s.part is .Some(p) {
+            if !t.parts.is_empty() { most += t.parts[p].items.len() }
+            most += t.used / 128 + 16
+        } else { most += t.used }
+    }
+    let bits: u64 = 4
+    while 1 << bits < most * 2 { bits += 1 }
+    let sum = Sum { slots: std.buf.filled<u32>(1 << bits, 0), bits, values: Values.new() }
+    for one in all {
+        let t = one[s.column]
+        let size = 1u64 << t.bits
+        let .Some(p) = s.part else {
+            for k in 0..size { if t.slots[k].count != 0 { sum.add(t.slots[k], t.long) } }
+            continue
+        }
+        if !t.parts.is_empty() { for e in t.parts[p].items { sum.add(e, t.parts[p].long) } }
+        // What hasn't been dealt out is in one stretch, and maybe a little further.
+        let k = p << (t.bits - 8)
+        let end = (p + 1) << (t.bits - 8)
+        while k < end || t.slots[k & (size - 1)].count != 0 {
+            let e = t.slots[k & (size - 1)]
+            if e.count != 0 && e.hash() >> 56 == p { sum.add(e, t.long) }
+            k += 1
+            if k == end + size { break }
+        }
+    }
+    sum.values
+}
+
+/// A table whose slots have the number of an item plus one.
+priv struct Sum { slots: buf<u32>, bits: u64, values: Values }
+
+@inline @overflow(wrap)
+priv fn Sum.add(mut s: Sum, e: Item, long: std.bytes.Bytes) {
+    // The first bits are the same in all of a part.
+    let i = (e.hash() << 8) >> (64 - s.bits)
+    let mask = (1u64 << s.bits) - 1
+    loop {
+        let id = s.slots[i]
+        if id == 0 {
+            s.values.take(e, long)
+            s.slots[i] = s.values.items.len().to_u32()
+            if s.values.items.len() * 4 > mask * 3 { s.grow() }
+            return
+        }
+        let at = id.to_u64() - 1
+        let o = s.values.items[at]
+        if o.a == e.a && o.len == e.len && (if e.len > 16 { std.bytes.eq(s.values.long.view_range(o.b, o.b + o.len.to_u64()), long.view_range(e.b, e.b + e.len.to_u64())) } else { o.b == e.b }) {
+            s.values.items[at].count = o.count + e.count
+            return
+        }
+        i = (i + 1) & mask
+    }
+}
+
+@inline(never) @overflow(wrap)
+priv fn Sum.grow(mut s: Sum) {
+    s.bits += 1
+    s.slots = std.buf.filled<u32>(1 << s.bits, 0)
+    let mask = (1u64 << s.bits) - 1
+    for k in 0..s.values.items.len() {
+        let i = (s.values.items[k].hash() << 8) >> (64 - s.bits)
+        while s.slots[i] != 0 { i = (i + 1) & mask }
+        s.slots[i] = (k + 1).to_u32()
+    }
+}

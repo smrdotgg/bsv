@@ -1,45 +1,22 @@
 /// `frequency`: how often each value comes up in each column.
 namespace bsv.frequency
 
-/// The values of a column and how many times each was there.
-pub struct Counts { pub keys: bsv.keys.Keys, pub counts: Vec<u64> }
-
-pub fn Counts.new() -> Counts { Counts { keys: bsv.keys.Keys.new(), counts: [] } }
-
-/// Counts a value.
-@inline
-pub fn Counts.add(mut c: Counts, d: [u8], from: u64, len: u64) {
-    let id = c.keys.id(d, from, len)
-    if id == c.counts.len() { c.counts.push(1) } else { c.counts[id] += 1 }
-}
-
-/// Adds what another one counted.
-pub fn Counts.merge(mut c: Counts, other: Counts) {
-    let b = std.bytes.Bytes.new()
-    for i in 0..other.keys.len() {
-        b.clear()
-        other.keys.push_to(i, mut b)
-        let id = c.keys.id(b.view_of(), 0, b.len())
-        if id == c.counts.len() { c.counts.push(other.counts[i]) } else { c.counts[id] += other.counts[i] }
-    }
-}
-
 struct Frequency { d: bsv.scan.Dialect, fields: u64, columns: Vec<u64>, no_nulls: bool }
 
-struct State { x: bsv.scan.Index, room: std.bytes.Bytes, tables: Vec<Counts> }
+struct State { x: bsv.scan.Index, room: std.bytes.Bytes, tallies: Vec<bsv.tally.Tally> }
 
 impl bsv.flow.Job<State> for Frequency {
     fn state(j: Frequency) -> State {
-        State { x: bsv.scan.Index.new(), room: std.bytes.Bytes.new(), tables: Vec.from_fn(j.columns.len()) { _ => Counts.new() } }
+        State { x: bsv.scan.Index.new(), room: std.bytes.Bytes.new(), tallies: Vec.from_fn(j.columns.len()) { _ => bsv.tally.Tally.new() } }
     }
     fn work(j: Frequency, mut s: State, data: [u8], c: bsv.flow.Chunk, mut p: bsv.flow.Part) -> bsv.flow.Done {
         bsv.flow.windows(j.d, j.fields, data, c, mut s.x) { x =>
             for i in 0..j.columns.len() {
                 bsv.rows.column(data, x, j.fields, j.columns[i]) { a, b =>
                     // Nothing to unquote or trim, as nearly always.
-                    if a < b && data[a] > ' ' && data[a] < 0x80 && data[b - 1] > ' ' && data[b - 1] < 0x80 && (!x.quotes || data[a] != j.d.quote) { s.tables[i].add(data, a, b - a) } else {
+                    if a < b && data[a] > ' ' && data[a] < 0x80 && data[b - 1] > ' ' && data[b - 1] < 0x80 && (!x.quotes || data[a] != j.d.quote) { s.tallies[i].add(data, a, b - a) } else {
                         let text = bsv.field.trim(bsv.field.text(j.d, data[a..b], mut s.room))
-                        if !text.is_empty() || !j.no_nulls { s.tables[i].add(text, 0, text.len()) }
+                        if !text.is_empty() || !j.no_nulls { s.tallies[i].add(text, 0, text.len()) }
                     }
                 }
             }
@@ -48,36 +25,60 @@ impl bsv.flow.Job<State> for Frequency {
     fn keep(j: Frequency, mut p: bsv.flow.Part) {}
 }
 
-/// Whether value `a` is listed before value `b`.
-priv fn Counts.before(c: Counts, rising: bool, a: u64, b: u64) -> bool {
-    if c.counts[a] != c.counts[b] { (c.counts[a] < c.counts[b]) == rising } else { c.keys.compare(a, b) == .Less }
+/// The order values are listed in. Those that are as frequent go by their bytes.
+@inline
+priv fn order(v: bsv.tally.Values, rising: bool, a: bsv.tally.Item, b: bsv.tally.Item) -> std.Ordering {
+    if a.count != b.count { if (a.count < b.count) == rising { .Less } else { .Greater } } else { v.compare(a, b) }
 }
 
-/// The most frequent values, or the least, by number. Values that are as frequent go by their bytes.
-priv fn Counts.top(c: Counts, limit: u64, rising: bool) -> Vec<u64> {
-    let n = c.counts.len()
+/// The most frequent values in order, or the least, or all if there is no limit.
+priv fn top(v: bsv.tally.Values, limit: u64, rising: bool) -> bsv.tally.Values {
+    let n = v.items.len()
+    let best: Vec<bsv.tally.Item> = []
     if limit == 0 || limit * 16 > n {
-        let all: Vec<u64> = Vec.from_fn(n) { i => i }
-        all.sort_unstable_by { a, b => if a == b { .Equal } else if c.before(rising, a, b) { .Less } else { .Greater } }
-        if limit > 0 { all.truncate(limit) }
-        return all
-    }
-    // Few of many: keep the best so far in order.
-    let best: Vec<u64> = []
-    for i in 0..n {
-        if best.len() == limit {
-            if !c.before(rising, i, best[limit - 1]) { continue }
-            best.truncate(limit - 1)
+        for e in v.items { best.push(e) }
+        best.sort_unstable_by { a, b => order(v, rising, a, b) }
+        if limit > 0 { best.truncate(limit) }
+    } else {
+        // Few of many: keep the best so far in order.
+        for e in v.items {
+            if best.len() == limit {
+                if order(v, rising, e, best[limit - 1]) != .Less { continue }
+                best.truncate(limit - 1)
+            }
+            let at = best.len()
+            best.push(e)
+            while at > 0 && order(v, rising, e, best[at - 1]) == .Less {
+                best[at] = best[at - 1]
+                at -= 1
+            }
+            best[at] = e
         }
-        let at = best.len()
-        best.push(i)
-        while at > 0 && c.before(rising, i, best[at - 1]) {
-            best[at] = best[at - 1]
-            at -= 1
-        }
-        best[at] = i
     }
-    best
+    let out = bsv.tally.Values.new()
+    for e in best { out.pick(v, e) }
+    out
+}
+
+/// Appends the lines of a column.
+priv fn list(v: bsv.tally.Values, name: std.bytes.Bytes) -> std.bytes.Bytes {
+    let s = bsv.field.Style {}
+    let label = std.bytes.Bytes.new()
+    s.push(name.view_of(), mut label)
+    let value = std.bytes.Bytes.new()
+    let b = std.bytes.Bytes.new()
+    for e in v.items {
+        value.clear()
+        v.push_to(e, mut value)
+        if value.is_empty() { value.push_str("(NULL)") }
+        b.push_bytes(label.view_of())
+        b.push_byte(',')
+        s.push(value.view_of(), mut b)
+        b.push_byte(',')
+        b.push_u64(e.count)
+        b.push_byte('\n')
+    }
+    b
 }
 
 pub fn run(a: bsv.args.Args) needs { std.os.Libc, std.tasks.Tasks, std.sys.Env } fails { bsv.fault.Fault } {
@@ -97,36 +98,34 @@ pub fn run(a: bsv.args.Args) needs { std.os.Libc, std.tasks.Tasks, std.sys.Env }
     let once = chosen.clone()
     once.sort()
     once.dedup()
-    let s = bsv.field.Style {}
-    let b = std.bytes.Bytes.new()
-    let tables: Vec<Counts> = []
-    if !h.fields.is_empty() {
-        let p = bsv.flow.Plan { exact: true, ..bsv.flow.Plan.new(t, h, bare) }
-        if jobs > 0 { p.workers = std.num.min(p.workers, jobs) }
-        let done: bsv.flow.Outcome<State> = bsv.flow.run(t, p, Frequency { d: t.d, fields: p.fields, columns: once, no_nulls: a.has("--no-nulls") })?
-        let states = done.states
-        tables = std.mem.take(mut states[0].tables)
-        for i in 1..states.len() { for k in 0..tables.len() { tables[k].merge(states[i].tables[k]) } }
+    if h.fields.is_empty() {
+        bsv.run.write(out, "field,value,count\n")?
+        return
     }
-    b.push_str("field,value,count\n")
-    let value = std.bytes.Bytes.new()
-    for i in 0..std.num.min(chosen.len(), tables.len()) {
-        let name = if bare { std.bytes.Bytes.from_vec(std.bytes.of_str("${i + 1}")) } else { h.fields[chosen[i]].clone() }
-        for id in tables[i].top(limit, a.has("--asc")) {
-            value.clear()
-            tables[i].keys.push_to(id, mut value)
-            if value.is_empty() { value.push_str("(NULL)") }
-            s.push(name.view_of(), mut b)
-            b.push_byte(',')
-            s.push(value.view_of(), mut b)
-            b.push_byte(',')
-            b.push_u64(tables[i].counts[id])
-            b.push_byte('\n')
-            if b.len() > 1 << 17 {
-                bsv.run.write(out, b.view_of())?
-                b.clear()
-            }
-        }
+    let p = bsv.flow.Plan { exact: true, ..bsv.flow.Plan.new(t, h, bare) }
+    if jobs > 0 { p.workers = std.num.min(p.workers, jobs) }
+    let done: bsv.flow.Outcome<State> = bsv.flow.run(t, p, Frequency { d: t.d, fields: p.fields, columns: once.clone(), no_nulls: a.has("--no-nulls") })?
+    bsv.run.write(out, "field,value,count\n")?
+    let tallies: Vec<Vec<bsv.tally.Tally>> = []
+    let states = done.states
+    for i in 0..states.len() { tallies.push(std.mem.take(mut states[i].tallies)) }
+    let rising = a.has("--asc")
+    let shares = bsv.tally.shares(tallies, once.len())
+    // Only the best of each share can be among the best of all.
+    let found: Vec<bsv.tally.Values> = []
+    if p.workers == 1 {
+        for s in shares { found.push(top(bsv.tally.total(tallies, s), limit, rising)) }
+    } else {
+        found = std.tasks.par_map_dynamic(shares, 1) { s => top(bsv.tally.total(tallies, s), limit, rising) }
     }
-    bsv.run.write(out, b.view_of())?
+    let columns_of: Vec<bsv.tally.Values> = Vec.from_fn(once.len()) { _ => bsv.tally.Values.new() }
+    for i in 0..shares.len() { columns_of[shares[i].column].absorb(found[i]) }
+    let ids: Vec<u64> = Vec.from_fn(std.num.min(chosen.len(), once.len())) { i => i }
+    let named: Vec<std.bytes.Bytes> = Vec.from_fn(ids.len()) { i => if bare { std.bytes.Bytes.from_vec(std.bytes.of_str("${i + 1}")) } else { h.fields[chosen[i]].clone() } }
+    if p.workers == 1 {
+        for i in ids { bsv.run.write(out, list(top(columns_of[i], limit, rising), named[i]).view_of())? }
+    } else {
+        let texts = std.tasks.par_map_dynamic(ids, 1) { i => list(top(columns_of[i], limit, rising), named[i]) }
+        for text in texts { bsv.run.write(out, text.view_of())? }
+    }
 }

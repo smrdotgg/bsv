@@ -42,7 +42,7 @@ All programs on Linux x64. bsv's time is in seconds, and the others take that ma
 
 <!-- end of programs -->
 
-✗ means that it fails or takes more than 150 seconds. Empty means that it has no such command, or no build for the machine.
+✗ means that it fails, takes more than 150 seconds or needs more than 12 GB of memory. Empty means that it has no such command, or no build for the machine.
 
 The program that comes closest on each machine, and how many times as long as bsv it takes:
 

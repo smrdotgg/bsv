@@ -160,6 +160,18 @@ def environment():
     return {**os.environ, "LC_ALL": "C.UTF-8", "QSV_STATSCACHE_MODE": "none", "QSV_NO_UPDATE": "1"}
 
 
+def watch(p, over, big):
+    """Stops a program before it takes all memory, which would stop the whole machine."""
+    most = 0.75 * os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    while not over.wait(0.2):
+        try: own = re.search(r"RssAnon:\s*(\d+)", open(f"/proc/{p.pid}/status").read())
+        except OSError: return
+        if own and int(own.group(1)) * 1024 > most:
+            big.set()
+            p.kill()
+            return
+
+
 def run(command, source):
     """Wall seconds, CPU seconds and peak memory in bytes, or what went wrong."""
     with open(source or os.devnull, "rb") as stdin, open(os.devnull, "wb") as null:
@@ -167,10 +179,16 @@ def run(command, source):
         p = subprocess.Popen(command, env=environment(), stdin=stdin, stdout=null, stderr=null)
         timer = threading.Timer(LIMIT, p.kill)
         timer.start()
+        over, big = threading.Event(), threading.Event()
+        watcher = threading.Thread(target=watch, args=(p, over, big))
+        watcher.start()
         _, status, use = os.wait4(p.pid, 0)
         wall = time.perf_counter() - began
         timer.cancel()
+        over.set()
+        watcher.join()
         p.returncode = os.waitstatus_to_exitcode(status)
+    if big.is_set(): return "too big"
     if p.returncode: return "too slow" if wall >= LIMIT else "fails"
     return wall, use.ru_utime + use.ru_stime, use.ru_maxrss * (1 if sys.platform == "darwin" else 1024)
 

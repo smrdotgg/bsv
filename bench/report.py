@@ -3,7 +3,8 @@
 
 usage: bench/report.py [DIR]
 
-DIR has the artifacts of a run of the Benchmark workflow: gh run download ID -D DIR
+DIR has the artifacts of a run of the Benchmark workflow: gh run download ID -D DIR/any
+A second one there, with a scale of 4 on linux-x64, is for the column with more data.
 Without it, the results that are there already are used again.
 """
 import glob
@@ -17,7 +18,7 @@ from bench import CASES
 HERE = os.path.dirname(os.path.abspath(__file__))
 README = os.path.join(HERE, "..", "README.md")
 RESULTS = os.path.join(HERE, "results")
-MACHINES = {"linux-x64": "Linux x64", "linux-arm64": "Linux arm64", "macos-arm64": "macOS arm64"}
+MACHINES = {"linux-x64": "Linux x64", "linux-x64-large": "Linux x64, 4 times the data", "linux-arm64": "Linux arm64", "macos-arm64": "macOS arm64"}
 # Which machine the chart and the long table are about.
 MAIN = "linux-x64"
 SHOWN = ["Count records", "Select two columns", "Select from quoted text", "Commas to tabs", "Search a column", "Frequencies of one column",
@@ -36,8 +37,10 @@ def gather(folder):
     """Puts the parts that ran on each kind of machine together."""
     for name in MACHINES:
         cases = {}
-        for path in glob.glob(os.path.join(folder, "**", f"bench-{name}-*.json"), recursive=True):
+        runner, large = name.removesuffix("-large"), name.endswith("-large")
+        for path in glob.glob(os.path.join(folder, "**", f"bench-{runner}-*.json"), recursive=True):
             part = json.load(open(path))
+            if (part["scale"] > 1) != large: continue
             for c in part["cases"]: cases[c["name"]] = {**c, "machine": part["machine"], "scale": part["scale"]}
         if not cases: continue
         missing = [c[0] for c in CASES if c[0] not in cases]

@@ -76,6 +76,9 @@ pub fn Tally.add(mut t: Tally, d: [u8], from: u64, len: u64) {
     }
 }
 
+/// Counts column `k` of all records of `x`, which have `fields` fields each and no quotes.
+pub fn Tally.add_all(mut t: Tally, d: [u8], x: bsv.scan.Index, fields: u64, k: u64) { bsv.rows.column(d, x, fields, k) { a, b => t.add(d, a, b - a) } }
+
 @inline(never) @overflow(wrap)
 priv fn Tally.add_long(mut t: Tally, key: [u8]) {
     let a = std.hash.wyhash(key, 0)
@@ -178,11 +181,15 @@ pub fn Values.push_to(v: Values, e: Item, mut out: std.bytes.Bytes) {
     out.truncate(at + n)
 }
 
+/// The first eight bytes of a value.
+@inline
+priv fn Values.head(v: Values, e: Item) -> u64 { (if e.len > 16 { std.bytes.load_u64_le(v.long.view_of(), e.b) } else { e.a }).swap_bytes() }
+
 /// Which of two values comes first, going by their bytes.
 pub fn Values.compare(v: Values, x: Item, y: Item) -> std.Ordering {
+    let (p, q) = (v.head(x), v.head(y))
+    if p != q { return if p < q { .Less } else { .Greater } }
     if x.len <= 16 && y.len <= 16 {
-        let (p, q) = (x.a.swap_bytes(), y.a.swap_bytes())
-        if p != q { return if p < q { .Less } else { .Greater } }
         let (r, s) = (x.b.swap_bytes(), y.b.swap_bytes())
         if r != s { return if r < s { .Less } else { .Greater } }
         return x.len.cmp(y.len)

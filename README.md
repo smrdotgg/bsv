@@ -27,6 +27,36 @@ Or make it your `xsv`, in scripts too. This works wherever that folder comes fir
 ln -s bsv ~/.local/bin/xsv
 ```
 
+## Benchmarks
+
+How many times as fast as xsv, on 4 x64 cores with half a gigabyte of CSV. Longer is better.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="bench/results/chart-dark.svg">
+  <img alt="How many times as fast as xsv bsv and the fastest of the others are, for 13 tasks" src="bench/results/chart-light.svg">
+</picture>
+
+The same machine with all programs. bsv's time is in seconds, and the others take that many times as long:
+
+<!-- programs: bench/report.py -->
+
+<!-- end of programs -->
+
+✗ means that it fails or takes more than 150 seconds. Empty means that it has no such command, or no build for the machine.
+
+The program that comes closest on each machine, and how many times as long as bsv it takes:
+
+<!-- machines: bench/report.py -->
+
+<!-- end of machines -->
+
+- GitHub's runners do this, so you can [run it yourself](.github/workflows/bench.yml). x64 and arm64 have 4 cores and the Mac has 3. Figures are medians of 5 runs, with the inputs in memory.
+- xsv 0.13.0, [dsv](https://github.com/ssmurfgg04-gif/dsv) 0.13.2, [qsv](https://github.com/dathere/qsv) 30.0.0, [xan](https://github.com/medialab/xan) 0.61.0, [zsv](https://github.com/liquidaty/zsv) 1.4.4, [csvtk](https://github.com/shenwei356/csvtk) 0.39.0, and the `wc`, `cut` and `tr` of the system. All use every core where they can, and zsv its fast parser.
+- "qsv, index" has an index of the file, which it needs to use all cores. For xsv and dsv it is the better of with and without. Making the index isn't counted. bsv doesn't need one.
+- qsv's joins are the better of `join` and `joinp`.
+- The inputs are made up: orders with 12 columns, reviews with line breaks and quotes inside quotes, customers and payments.
+- bsv holds what it needs in memory, as most of the others do. For `sort` that is about twice the file.
+
 ## Commands
 
 | | |

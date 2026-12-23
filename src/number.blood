@@ -49,6 +49,37 @@ pub fn read(d: [u8]) -> Number {
     read_odd(d)
 }
 
+const ZEROS: u64 = 0x3030_3030_3030_3030
+
+/// Reads up to eight digits, maybe with a point among them, given the `n` bytes they are in at the
+/// start of a word. Gives the number, whether it has a point, and whether it is one of these at all.
+@inline @overflow(wrap)
+pub fn short(word: u64, n: u64) -> (f64, bool, bool) {
+    if n - 1 >= 8 { return (0.0, false, false) }
+    // The last digit goes last, with zeros before the first.
+    let t = ((word << (64 - n * 8)) | ((ZEROS >> 8) >> ((n - 1) * 8))) ^ ZEROS
+    if !has_others(t) { return (eight(t).to_f64(), false, true) }
+    let z = t ^ 0x1e1e_1e1e_1e1e_1e1e
+    let points = (z - 0x0101_0101_0101_0101) & ~z & 0x8080_8080_8080_8080
+    if points == 0 || n == 1 { return (0.0, false, false) }
+    // Takes the point out.
+    let at = points.trailing_zeros() / 8 * 8
+    let u = ((t & ((1 << at) - 1)) << 8) | (t & ((bsv.scan.ALL << at) << 8))
+    if has_others(u) { return (0.0, false, false) }
+    (eight(u).to_f64() / TENS[7 - at / 8], true, true)
+}
+
+/// Whether a byte isn't a digit from 0 to 9.
+@inline(always) @overflow(wrap)
+priv fn has_others(t: u64) -> bool { ((t + 0x7676_7676_7676_7676) | t) & 0x8080_8080_8080_8080 != 0 }
+
+/// The number that eight digits make, the first one being in the lowest byte.
+@inline(always) @overflow(wrap)
+priv fn eight(t: u64) -> u64 {
+    let v = t * 10 + (t >> 8)
+    ((v & 0x0000_00ff_0000_00ff) * 0x000f_4240_0000_0064 + ((v >> 16) & 0x0000_00ff_0000_00ff) * 0x0000_2710_0000_0001) >> 32
+}
+
 /// The same for numbers that are long, have an exponent, or aren't any.
 @inline(never) @overflow(wrap)
 priv fn read_odd(d: [u8]) -> Number {

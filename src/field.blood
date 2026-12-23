@@ -10,9 +10,21 @@ pub fn push_plain(d: bsv.scan.Dialect, raw: [u8], mut out: std.bytes.Bytes) {
 /// The same for a field that starts with a quote.
 priv fn push_quoted(d: bsv.scan.Dialect, raw: [u8], mut out: std.bytes.Bytes) {
     let n = raw.len()
-    if d.escape.is_none() && std.bytes.find_byte(raw, 1, n, d.quote) == n - 1 {
-        out.push_bytes(raw[1..n - 1])
-        return
+    if d.escape.is_none() {
+        // Everything up to a quote, as long as they come in pairs until the last one.
+        let start = out.len()
+        let from: u64 = 1
+        loop {
+            let q = std.bytes.find_byte(raw, from, n, d.quote)
+            if q + 1 == n {
+                out.push_bytes(raw[from..q])
+                return
+            }
+            if q == n || raw[q + 1] != d.quote { break }
+            out.push_bytes(raw[from..q + 1])
+            from = q + 2
+        }
+        out.truncate(start)
     }
     let at = bsv.scan.At.Field
     for c in raw {

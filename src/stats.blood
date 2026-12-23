@@ -63,6 +63,90 @@ pub fn Lane.clear(mut l: Lane) {
     l.any = false
 }
 
+/// Moves the first or the last text if a value, which starts with `head`, goes beyond.
+@inline(never)
+priv fn Lane.stretch(mut l: Lane, text: [u8], head: u64) {
+    if !l.any || head < l.first_head || (head == l.first_head && std.bytes.cmp(text, l.first.view_of()) == .Less) {
+        l.first.clear()
+        l.first.push_bytes(text)
+        l.first_head = head
+    }
+    if !l.any || head > l.last_head || (head == l.last_head && std.bytes.cmp(text, l.last.view_of()) == .Greater) {
+        l.last.clear()
+        l.last.push_bytes(text)
+        l.last_head = head
+    }
+    l.any = true
+}
+
+/// Takes column `k` of all records of `x`, which have `fields` fields each. All of it is ASCII
+/// without quotes, and 16 more bytes can be read after it.
+///
+/// This does what [[Lane.add]] does for each of them, but keeps what changes at hand and reads short
+/// numbers without going through their digits.
+@overflow(wrap)
+priv fn Lane.add_all(mut l: Lane, d: [u8], x: bsv.scan.Index, fields: u64, k: u64, nulls: bool) {
+    let shortest = l.shortest
+    let longest = l.longest
+    let kinds = l.kinds
+    let low = l.low
+    let high = l.high
+    let i = k
+    while i < x.len {
+        let from = if i == 0 { x.base } else { x.base + x.ends[i - 1].to_u64() + 1 }
+        if k == 0 { from = bsv.scan.skip_newlines(d, from) }
+        let n = x.base + x.ends[i].to_u64() - from
+        i += fields
+        shortest = std.num.min(shortest, n)
+        longest = std.num.max(longest, n)
+        if n == 0 {
+            kinds |= NOTHING
+            if nulls && kinds < TEXT { l.padded.push(0.0) }
+            continue
+        }
+        let word = std.bytes.load_u64_le(d, from)
+        let head = (word & (bsv.scan.ALL >> (64 - std.num.min(n, 8) * 8))).swap_bytes()
+        if head <= l.first_head || head >= l.last_head || !l.any { l.stretch(d[from..from + n], head) }
+        if kinds >= TEXT { continue }
+        let minus = d[from] == '-'
+        let (v, real, good) = bsv.number.short(if minus { std.bytes.load_u64_le(d, from + 1) } else { word }, if minus { n - 1 } else { n })
+        if !good {
+            l.shortest = shortest
+            l.longest = longest
+            l.kinds = kinds
+            l.low = low
+            l.high = high
+            l.add(d, from, n, nulls, true)
+            kinds = l.kinds
+            low = l.low
+            high = l.high
+            continue
+        }
+        if minus { v = -v }
+        if real { kinds |= REAL } else {
+            if kinds & REAL == 0 {
+                let whole = v.to_i64()
+                l.wholes += 1
+                l.sum += whole
+                l.least = std.num.min(l.least, whole)
+                l.most = std.num.max(l.most, whole)
+            }
+            // Here -0 is 0.
+            v += 0.0
+            kinds |= WHOLE
+        }
+        if v < low { low = v }
+        if v > high { high = v }
+        l.numbers.push(v)
+        if nulls { l.padded.push(v) }
+    }
+    l.shortest = shortest
+    l.longest = longest
+    l.kinds = kinds
+    l.low = low
+    l.high = high
+}
+
 /// Takes the next value, `d[from..from + n]`. `ascii` says that all of the text is.
 @inline @overflow(wrap)
 priv fn Lane.add(mut l: Lane, d: [u8], from: u64, n: u64, nulls: bool, ascii: bool) {
@@ -75,21 +159,7 @@ priv fn Lane.add(mut l: Lane, d: [u8], from: u64, n: u64, nulls: bool, ascii: bo
     }
     let text = d[from..from + n]
     let head = bsv.keys.words(d, from, std.num.min(n, 8)).0.swap_bytes()
-    if head <= l.first_head || !l.any {
-        if !l.any || head < l.first_head || std.bytes.cmp(text, l.first.view_of()) == .Less {
-            l.first.clear()
-            l.first.push_bytes(text)
-            l.first_head = head
-        }
-    }
-    if head >= l.last_head || !l.any {
-        if !l.any || head > l.last_head || std.bytes.cmp(text, l.last.view_of()) == .Greater {
-            l.last.clear()
-            l.last.push_bytes(text)
-            l.last_head = head
-        }
-    }
-    l.any = true
+    if head <= l.first_head || head >= l.last_head || !l.any { l.stretch(text, head) }
     if l.kinds >= TEXT {
         // Only that it isn't even text could still matter.
         if !ascii && l.kinds < UNKNOWN && !bsv.field.is_utf8(text) { l.kinds |= UNKNOWN }
@@ -294,7 +364,13 @@ impl bsv.flow.Job<State> for Stats {
         while p.lanes.len() < j.columns.len() { p.lanes.push(Lane.new()) }
         bsv.flow.windows(j.d, j.fields, data, c, mut s.x) { x =>
             let ascii = std.bytes.is_ascii(data[x.base..x.next])
+            let simple = ascii && !x.quotes && x.next + 16 <= data.len()
             for i in 0..j.columns.len() {
+                if simple {
+                    p.lanes[i].add_all(data, x, j.fields, j.columns[i], j.nulls)
+                    if j.count { s.tallies[i].add_all(data, x, j.fields, j.columns[i]) }
+                    continue
+                }
                 bsv.rows.column(data, x, j.fields, j.columns[i]) { a, b =>
                     if !x.quotes || a == b || data[a] != j.d.quote {
                         p.lanes[i].add(data, a, b - a, j.nulls, ascii)
@@ -394,21 +470,27 @@ priv fn find(v: bsv.tally.Values) -> Found {
 
 /// The value that comes up most, the way xsv finds it: it goes through all values in order, and one
 /// that comes up as often as the best so far makes it forget that one.
+///
+/// So of those that come up most, every second one is forgotten. If the last one is, only what comes
+/// after it counts.
 priv fn mode(v: bsv.tally.Values) -> Option<bsv.tally.Item> {
-    let more = v.items.clone()
-    more.sort_unstable_by { a, b => v.compare(a, b) }
-    let best: Option<bsv.tally.Item> = .None
-    let times: u64 = 1
-    for e in more {
-        if e.count > times {
-            best = .Some(e)
-            times = e.count
-        } else if e.count == times {
-            best = .None
-            times = 1
+    let left = v.items.clone()
+    while !left.is_empty() {
+        let last = left[0]
+        let ties: u64 = 0
+        for e in left {
+            if e.count > last.count || ties == 0 {
+                last = e
+                ties = 1
+            } else if e.count == last.count {
+                ties += 1
+                if v.compare(e, last) == .Greater { last = e }
+            }
         }
+        if ties % 2 == 1 { return .Some(last) }
+        left.retain { e => v.compare(e, last) == .Greater }
     }
-    best
+    .None
 }
 
 priv fn lossy(b: std.bytes.Bytes) -> std.bytes.Bytes { std.bytes.Bytes.from_vec(std.bytes.of_str(bsv.fault.text_of(b.view_of()))) }
